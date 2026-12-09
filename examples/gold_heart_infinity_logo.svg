@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+  <defs>
+    <!-- Warm Brushed Satin Gold Gradient -->
+    <linearGradient id="goldGradient" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#EED28B" />
+      <stop offset="20%" stop-color="#CE9F48" />
+      <stop offset="45%" stop-color="#FBF0BD" />
+      <stop offset="70%" stop-color="#B88628" />
+      <stop offset="90%" stop-color="#E1BF72" />
+      <stop offset="100%" stop-color="#C5963B" />
+    </linearGradient>
+
+    <!-- Subtle Ambient Drop Shadow -->
+    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#000000" flood-opacity="0.16" />
+    </filter>
+  </defs>
+
+  <rect width="1000" height="1000" fill="transparent" />
+
+  <g filter="url(#softShadow)">
+    <!-- 
+      Exact Continuous Monoline Path:
+      Starts at the bottom left loop, sweeps up around the entire outer circular arc (left -> top -> right),
+      sweeps inward at the bottom-right, crosses over the centerline to form the left heart side,
+      loops around the top-left lobe, dips into the central cleft, loops around the top-right lobe,
+      descends the right heart side, crosses over at the bottom to the bottom-left loop,
+      and connects back into the outer circle.
+    -->
+    <path d="
+      M 500,290 
+      C 435,175 275,190 275,365 
+      C 275,505 440,610 500,685 
+      C 575,780 730,760 790,660 
+      C 865,535 885,380 820,240 
+      C 755,100 600,60 500,60 
+      C 400,60 245,100 180,240 
+      C 115,380 135,535 210,660 
+      C 270,760 425,780 500,685 
+      C 560,610 725,505 725,365 
+      C 725,190 565,175 500,290 
+      Z
+    " 
+    fill="none" 
+    stroke="url(#goldGradient)" 
+    stroke-width="26" 
+    stroke-linecap="round" 
+    stroke-linejoin="round" />
+  </g>
+</svg>

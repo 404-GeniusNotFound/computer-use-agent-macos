@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "antigravity-os": {
+      "command": "python3",
+      "args": [
+        "${pluginDir}/server/mcp_server.py"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

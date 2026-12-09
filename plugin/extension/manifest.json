@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Antigravity-OS Web Companion",
+  "version": "1.2.0",
+  "description": "Bi-directional browser DOM perception and actuation bridge for Antigravity-OS agents.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "tabs",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

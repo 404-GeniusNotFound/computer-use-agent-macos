@@ -1,0 +1,249 @@
+{
+  "name": "antigravity-os",
+  "version": "1.2.0",
+  "description": "Autonomous desktop computer-use OS, human-paced biological motor actuator, and sensorimotor creative studio for Antigravity",
+  "author": {
+    "name": "Sathvik V"
+  },
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "desktop-automation",
+    "computer-use",
+    "human-speed",
+    "biological-motion",
+    "canvas-drawing",
+    "screencapturekit",
+    "coregraphics",
+    "mcp-server",
+    "axuielement",
+    "cdp",
+    "chrome-extension",
+    "web-bridge"
+  ],
+  "server": {
+    "command": "python3",
+    "args": [
+      "${pluginDir}/server/mcp_server.py"
+    ]
+  },
+  "tools": [
+    {
+      "name": "antigravity_draw_canvas",
+      "description": "Draw semantic artwork or vector sketches on digital canvas with biological motor pacing (Flash-Hogan & Viviani Two-Thirds Law) and contour snapping."
+    },
+    {
+      "name": "antigravity_mouse_actuate",
+      "description": "Execute native CoreGraphics mouse moves, clicks, drags, or minimum-jerk B\u00e9zier trajectories with sub-millisecond precision."
+    },
+    {
+      "name": "antigravity_capture_screen",
+      "description": "Capture a high-resolution screenshot of a target application or the entire desktop."
+    },
+    {
+      "name": "antigravity_inspect_ui",
+      "description": "Inspect active application UI elements via macOS AXUIElement accessibility tree or Chrome CDP DOM."
+    },
+    {
+      "name": "antigravity_web_bridge",
+      "description": "Interact with Google Chrome active tabs via the Antigravity-OS Web Companion Extension and WebSocket bridge."
+    },
+    {
+      "name": "antigravity_ground_and_click",
+      "description": "Deterministic structural grounding and 1-shot click via live DOM or native AXUIElement."
+    },
+    {
+      "name": "antigravity_type_text",
+      "description": "Types text into the focused UI element via native macOS CoreGraphics keystrokes with calibrated biological pacing."
+    },
+    {
+      "name": "antigravity_calibrate_display",
+      "description": "Step 0 display calibration tool. Probes connected monitors, detects active screen coordinate frames, locates target window bounds, and establishes safe WindowJail boundaries before actuation."
+    },
+    {
+      "name": "antigravity_browser_actuate",
+      "description": "Execute virtual browser actions (click, move, drag, bezier, type, insert_text, key_press, double_click, right_click, scroll) directly inside Chromium via Chrome DevTools Protocol (CDP) with zero physical mouse movement and zero focus theft."
+    },
+    {
+      "name": "antigravity_sensor",
+      "description": "The Eyes (Unified Biological Sensor): Auto-calibrates display, ingests multi-source boundaries (DOM, macOS AXUIElement, OpenCV Canny contours), stamps Set-of-Mark [1], [2], [3] pill badges, and caches tag_map in <20ms. Supports mode='som' (visual badges + tag_map), mode='dom' (structured DOM/AX tree), mode='prime' (modal & canvas readiness), and mode='verify' (DOM-first verification & clean screenshot fallback). Alias: antigravity_see.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "default": "Google Chrome",
+            "description": "Target application name to inspect and capture"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "som",
+              "dom",
+              "query_ax",
+              "verify",
+              "prime"
+            ],
+            "default": "som",
+            "description": "Perception mode: som (visual badges), dom (structured tree), query_ax (targeted accessibility lookup), prime (modal/canvas readiness), or verify"
+          },
+          "output_path": {
+            "type": "string",
+            "default": "/tmp/antigravity_som.jpg",
+            "description": "Destination file path for the screenshot image"
+          },
+          "clean_image_path": {
+            "type": "string",
+            "default": "/tmp/antigravity_clean.jpg",
+            "description": "Destination file path for the clean unstamped screenshot"
+          },
+          "expected_texts": {
+            "description": "Exact text strings or single token to verify in DOM/canvas (string or array of strings)",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "dismiss_modals": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether to dismiss blocking modal dialogs before perception or verification"
+          },
+          "capture_final": {
+            "type": "boolean",
+            "default": false,
+            "description": "Capture one final screenshot after structural verification succeeds"
+          },
+          "rect": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "Optional crop rectangle [x, y, w, h]"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "cdp",
+              "shm",
+              "sck"
+            ],
+            "default": "auto",
+            "description": "Underlying screen capture engine"
+          },
+          "target_id_or_url": {
+            "type": "string",
+            "description": "Optional CDP tab ID or URL pattern"
+          },
+          "crop_rect": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "Optional crop rectangle [x, y, w, h] (alias/override for rect)"
+          },
+          "max_dimension": {
+            "type": "integer",
+            "description": "Maximum width or height to downscale the image proportionally"
+          },
+          "quality": {
+            "type": "integer",
+            "default": 75,
+            "description": "JPEG compression quality factor (1-100)"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "jpeg",
+              "png"
+            ],
+            "description": "Image format ('jpeg' or 'png')"
+          },
+          "detect_blank_canvas": {
+            "type": "boolean",
+            "default": false,
+            "description": "Short-circuit perception and omit image attachment if canvas pixel variance indicates an empty/blank surface"
+          },
+          "blank_threshold": {
+            "type": "number",
+            "default": 1.0,
+            "description": "Luminance variance threshold below which a canvas is treated as blank (default: 1.0)"
+          },
+          "visible_only": {
+            "type": "boolean",
+            "default": true,
+            "description": "Return only elements intersecting the active viewport"
+          },
+          "include_offscreen": {
+            "type": "boolean",
+            "default": false,
+            "description": "Explicit escape hatch for targeted offscreen inspection"
+          },
+          "interactive_only": {
+            "type": "boolean",
+            "default": true,
+            "description": "Exclude decorative and non-actionable elements from model context"
+          },
+          "payload_mode": {
+            "type": "string",
+            "enum": ["compact", "targeted", "canvas"],
+            "default": "compact",
+            "description": "Model-facing structural payload strategy"
+          },
+          "perception_query": {
+            "type": "string",
+            "description": "Optional semantic query; switches output to targeted matching"
+          },
+          "max_elements": {
+            "type": "integer",
+            "default": 40,
+            "description": "Hard maximum number of semantic targets returned to the model"
+          },
+          "max_output_chars": {
+            "type": "integer",
+            "default": 4000,
+            "description": "Hard character budget for the model-facing perception payload"
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "default": 800,
+            "description": "Estimated-token ceiling for the model-facing perception payload"
+          }
+        }
+      }
+    },
+    {
+      "name": "antigravity_actuator",
+      "description": "The Hands (Unified Biological Actuator): Resolves target badges (e.g. badge:2), semantic labels, or coordinates; executes OpenCV magnetic aim-assist contour snapping (<2ms) to button centroids; and dispatches clicks, 60Hz interpolated drag strokes, typing, or hotkeys with strictly 0.0px physical cursor displacement. Alias: antigravity_act."
+    },
+    {
+      "name": "antigravity_spatial_memory",
+      "description": "Query or update episodic spatial scene graph (spatial.memory.v1) for digital canvas anchors (forehead, chin, eyes, bridge) with <1ms retrieval."
+    },
+    {
+      "name": "antigravity_launch_browser",
+      "description": "Launches Google Chrome with Chrome DevTools Protocol (CDP) enabled (--remote-debugging-port=9222, --disable-features=DevToolsDebuggingRestrictions) and the Antigravity-OS Web Companion extension loaded."
+    },
+    {
+      "name": "antigravity_view_playbook",
+      "description": "View pre-warmed operational application playbooks (e.g. Google Slides, Canva, Freeform, Figma) from ~/.antigravity/playbooks/ or canonical server playbooks. Strictly sandboxed to playbooks only with zero codebase file access."
+    }
+  ],
+  "commands": {
+    "studio": "open ${workspaceDir}/examples/studio.html",
+    "canvas": "open ${workspaceDir}/examples/digital_canvas.html"
+  },
+  "skills": [
+    "canvas-artist",
+    "computer-use",
+    "web-agent-bridge"
+  ]
+}

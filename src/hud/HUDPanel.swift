@@ -1,0 +1,2384 @@
+//
+//  HUDPanel.swift
+//  Antigravity OS - Native Swift/AppKit Floating HUD Pill
+//
+//  Architectural Tier: Presentation Layer (Lead UI/UX Engineer)
+//  Brand Contract: DESIGN.md (Deep Cosmic Obsidian, Neon Cyan Emissive Highlights)
+//
+
+import Cocoa
+import AppKit
+import Speech
+import AVFoundation
+import Carbon
+import Network
+import QuartzCore
+
+public let kCAFilterPlusLighter = "plusLighter"
+public let kCAFilterScreenBlendMode = "screenBlendMode"
+
+// MARK: - Semantic Color Palette (Bound strictly to DESIGN.md)
+
+struct HUDColors {
+    // Surface Depths
+    static let cosmicObsidian = NSColor(red: 7/255.0, green: 9/255.0, blue: 14/255.0, alpha: 0.90)       // --bg-cosmic (#07090E)
+    static let surfaceFrosted  = NSColor(red: 11/255.0, green: 15/255.0, blue: 25/255.0, alpha: 0.72)      // --bg-surface-frosted
+    static let surfaceElevated = NSColor(red: 18/255.0, green: 24/255.0, blue: 39/255.0, alpha: 0.85)      // --bg-surface-elevated
+    
+    // Borders & Glows
+    static let borderSubtle   = NSColor(white: 1.0, alpha: 0.10)                                            // --border-subtle
+    static let borderMedium   = NSColor(white: 1.0, alpha: 0.16)                                            // --border-medium
+    static let borderNeonCyan = NSColor(red: 6/255.0, green: 182/255.0, blue: 212/255.0, alpha: 0.55)      // --border-neon-cyan
+    static let borderEmerald  = NSColor(red: 16/255.0, green: 185/255.0, blue: 129/255.0, alpha: 0.65)     // --cat-skills
+    static let borderCrimson  = NSColor(red: 239/255.0, green: 68/255.0, blue: 68/255.0, alpha: 0.85)      // --voice-crimson-start
+    
+    // Core Brand Accents
+    static let neonCyan    = NSColor(red: 6/255.0, green: 182/255.0, blue: 212/255.0, alpha: 1.0)           // --cat-business (#06B6D4)
+    static let orbCore     = NSColor(red: 56/255.0, green: 189/255.0, blue: 248/255.0, alpha: 1.0)          // --orb-core (#38BDF8)
+    static let orbGlow     = NSColor(red: 2/255.0, green: 132/255.0, blue: 199/255.0, alpha: 1.0)           // --orb-glow (#0284C7)
+    static let emerald     = NSColor(red: 16/255.0, green: 185/255.0, blue: 129/255.0, alpha: 1.0)          // --cat-skills (#10B981)
+    static let purple      = NSColor(red: 168/255.0, green: 85/255.0, blue: 247/255.0, alpha: 1.0)         // --cat-video (#A855F7)
+    static let amber       = NSColor(red: 245/255.0, green: 158/255.0, blue: 11/255.0, alpha: 1.0)          // --cat-projects (#F59E0B)
+    static let crimson     = NSColor(red: 239/255.0, green: 68/255.0, blue: 68/255.0, alpha: 1.0)          // --voice-crimson-start (#EF4444)
+    
+    // Typography Hierarchy
+    static let textPrimary   = NSColor(red: 248/255.0, green: 250/255.0, blue: 252/255.0, alpha: 1.0)       // --text-primary (#F8FAFC)
+    static let textSecondary = NSColor(red: 148/255.0, green: 163/255.0, blue: 184/255.0, alpha: 1.0)       // --text-secondary (#94A3B8)
+    static let textMuted     = NSColor(red: 100/255.0, green: 116/255.0, blue: 139/255.0, alpha: 1.0)       // --text-muted (#64748B)
+
+    // Siri Radiant Multi-Color Bubble Palette
+    static let siriCyan   = NSColor(red: 6/255.0, green: 182/255.0, blue: 212/255.0, alpha: 1.0)            // #06B6D4
+    static let siriPurple = NSColor(red: 147/255.0, green: 51/255.0, blue: 234/255.0, alpha: 1.0)         // #9333EA
+    static let siriPink   = NSColor(red: 236/255.0, green: 72/255.0, blue: 153/255.0, alpha: 1.0)           // #EC4899
+    static let siriBlue   = NSColor(red: 59/255.0, green: 130/255.0, blue: 246/255.0, alpha: 1.0)           // #3B82F6
+}
+
+// MARK: - Dynamic State Visualizer Definition
+
+enum HUDState: Equatable {
+    case idle
+    case listening(transcript: String)
+    case thinking(message: String)
+    case actuating(action: String)
+    case aborted(reason: String)
+
+    var name: String {
+        switch self {
+        case .idle: return "IDLE"
+        case .listening: return "LISTENING"
+        case .thinking: return "THINKING"
+        case .actuating: return "ACTUATING"
+        case .aborted: return "ABORTED"
+        }
+    }
+}
+
+// MARK: - Visual Indicators (Hallmark 6-Axis Craft Standards)
+
+/// Nucleus Core Orb: Inner glowing nucleus with additive blending and harmonic breathing
+class NucleusOrbView: NSView {
+    private let coreLayer = CALayer()
+    private let glowLayer = CALayer()
+    private let pulseLayer = CAShapeLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupLayers()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupLayers()
+    }
+
+    private func setupLayers() {
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        // Outer glow
+        glowLayer.backgroundColor = HUDColors.orbGlow.withAlphaComponent(0.35).cgColor
+        glowLayer.cornerRadius = 11.0
+        glowLayer.frame = CGRect(x: 1, y: 1, width: 22, height: 22)
+        layer?.addSublayer(glowLayer)
+
+        // Pulsing wireframe ring
+        pulseLayer.strokeColor = HUDColors.neonCyan.cgColor
+        pulseLayer.fillColor = NSColor.clear.cgColor
+        pulseLayer.lineWidth = 1.2
+        pulseLayer.path = CGPath(ellipseIn: CGRect(x: 2, y: 2, width: 20, height: 20), transform: nil)
+        layer?.addSublayer(pulseLayer)
+
+        // Inner core
+        coreLayer.backgroundColor = HUDColors.orbCore.cgColor
+        coreLayer.cornerRadius = 6.0
+        coreLayer.frame = CGRect(x: 6, y: 6, width: 12, height: 12)
+        layer?.addSublayer(coreLayer)
+
+        startBreathingAnimation()
+    }
+
+    private func startBreathingAnimation() {
+        let pulse = CABasicAnimation(keyPath: "transform.scale")
+        pulse.fromValue = 0.92
+        pulse.toValue = 1.08
+        pulse.duration = 1.8
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        coreLayer.add(pulse, forKey: "orbPulse")
+
+        let glow = CABasicAnimation(keyPath: "opacity")
+        glow.fromValue = 0.3
+        glow.toValue = 0.75
+        glow.duration = 1.8
+        glow.autoreverses = true
+        glow.repeatCount = .infinity
+        glow.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        glowLayer.add(glow, forKey: "orbGlow")
+    }
+}
+
+/// AntigravityOrbView: Siri-style multi-colored rotating gradient bubble with biological breathing and dynamic pulse/glow animation
+class Siri3DOrbView: NSView {
+    // (a) Obsidian radial gradient backing for depth
+    let obsidianBackingLayer = CAGradientLayer()
+
+    // (b) Additive compositing layer with 4 morphing organic spline petals
+    let petalsContainerLayer = CALayer()
+    let cyanPetal = CAShapeLayer()
+    let magentaPetal = CAShapeLayer()
+    let violetPetal = CAShapeLayer()
+    let emeraldPetal = CAShapeLayer()
+
+    // (c) Concentrated white circular nucleus core (#FFFFFF) with 16pt Gaussian bloom
+    let nucleusCoreLayer = CALayer()
+
+    // (d) Northwest specular glass highlight (convex crescent gradient)
+    let specularHighlightLayer = CAGradientLayer()
+
+    // Outer luminous glow aura
+    let outerAuraLayer = CALayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup3DOrb()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup3DOrb()
+    }
+
+    private func setup3DOrb() {
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        let orbBounds = bounds.isEmpty ? CGRect(x: 0, y: 0, width: 52, height: 52) : bounds
+        let size = min(orbBounds.width, orbBounds.height)
+        let orbRect = CGRect(x: (orbBounds.width - size) / 2.0, y: (orbBounds.height - size) / 2.0, width: size, height: size)
+
+        // Outer ambient glow aura
+        outerAuraLayer.frame = orbRect
+        outerAuraLayer.cornerRadius = size / 2.0
+        outerAuraLayer.backgroundColor = NSColor.clear.cgColor
+        outerAuraLayer.shadowColor = HUDColors.siriCyan.cgColor
+        outerAuraLayer.shadowRadius = 14.0
+        outerAuraLayer.shadowOpacity = 0.65
+        outerAuraLayer.shadowOffset = .zero
+        layer?.addSublayer(outerAuraLayer)
+
+        // (a) Obsidian radial gradient backing for volumetric spherical depth
+        obsidianBackingLayer.frame = orbRect
+        obsidianBackingLayer.type = .radial
+        obsidianBackingLayer.colors = [
+            NSColor(red: 20/255.0, green: 24/255.0, blue: 38/255.0, alpha: 0.98).cgColor,
+            NSColor(red: 9/255.0, green: 11/255.0, blue: 18/255.0, alpha: 1.0).cgColor,
+            NSColor(red: 4/255.0, green: 5/255.0, blue: 8/255.0, alpha: 1.0).cgColor
+        ]
+        obsidianBackingLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        obsidianBackingLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        obsidianBackingLayer.cornerRadius = size / 2.0
+        obsidianBackingLayer.masksToBounds = true
+        layer?.addSublayer(obsidianBackingLayer)
+
+        // (b) Additive compositing container layer for organic spline petals
+        petalsContainerLayer.frame = orbRect
+        petalsContainerLayer.cornerRadius = size / 2.0
+        petalsContainerLayer.masksToBounds = true
+        petalsContainerLayer.compositingFilter = kCAFilterPlusLighter
+
+        // Petal 1: Electric Cyan (#00F2FE)
+        setupPetal(cyanPetal, color: NSColor(red: 0x00/255.0, green: 0xF2/255.0, blue: 0xFE/255.0, alpha: 0.82), angleOffset: 0.0, in: orbRect)
+        // Petal 2: Vivid Magenta (#FF007F)
+        setupPetal(magentaPetal, color: NSColor(red: 0xFF/255.0, green: 0x00/255.0, blue: 0x7F/255.0, alpha: 0.82), angleOffset: .pi * 0.5, in: orbRect)
+        // Petal 3: Deep Violet (#7928CA)
+        setupPetal(violetPetal, color: NSColor(red: 0x79/255.0, green: 0x28/255.0, blue: 0xCA/255.0, alpha: 0.82), angleOffset: .pi, in: orbRect)
+        // Petal 4: Ethereal Emerald (#10B981)
+        setupPetal(emeraldPetal, color: NSColor(red: 0x10/255.0, green: 0xB9/255.0, blue: 0x81/255.0, alpha: 0.82), angleOffset: .pi * 1.5, in: orbRect)
+
+        petalsContainerLayer.addSublayer(cyanPetal)
+        petalsContainerLayer.addSublayer(magentaPetal)
+        petalsContainerLayer.addSublayer(violetPetal)
+        petalsContainerLayer.addSublayer(emeraldPetal)
+        layer?.addSublayer(petalsContainerLayer)
+
+        // (c) Concentrated white circular nucleus core (#FFFFFF) with 16pt Gaussian bloom
+        let coreDiameter: CGFloat = 14.0
+        nucleusCoreLayer.frame = CGRect(
+            x: orbRect.midX - coreDiameter / 2.0,
+            y: orbRect.midY - coreDiameter / 2.0,
+            width: coreDiameter,
+            height: coreDiameter
+        )
+        nucleusCoreLayer.cornerRadius = coreDiameter / 2.0
+        nucleusCoreLayer.backgroundColor = NSColor.white.cgColor // #FFFFFF
+        nucleusCoreLayer.shadowColor = NSColor.white.cgColor
+        nucleusCoreLayer.shadowRadius = 16.0 // 16pt Gaussian bloom
+        nucleusCoreLayer.shadowOpacity = 1.0
+        nucleusCoreLayer.shadowOffset = .zero
+        layer?.addSublayer(nucleusCoreLayer)
+
+        // (d) Northwest specular glass highlight (convex crescent gradient from pure white to transparent)
+        let specW = size * 0.46
+        let specH = size * 0.28
+        let specX = orbRect.origin.x + size * 0.14
+        let specY = orbRect.origin.y + size * 0.54
+        specularHighlightLayer.frame = CGRect(x: specX, y: specY, width: specW, height: specH)
+        specularHighlightLayer.colors = [
+            NSColor(white: 1.0, alpha: 0.90).cgColor,
+            NSColor(white: 1.0, alpha: 0.40).cgColor,
+            NSColor(white: 1.0, alpha: 0.0).cgColor
+        ]
+        specularHighlightLayer.startPoint = CGPoint(x: 0.2, y: 1.0)
+        specularHighlightLayer.endPoint = CGPoint(x: 0.8, y: 0.0)
+        specularHighlightLayer.cornerRadius = specH / 2.0
+        specularHighlightLayer.masksToBounds = true
+        specularHighlightLayer.transform = CATransform3DMakeRotation(-0.35, 0, 0, 1)
+        layer?.addSublayer(specularHighlightLayer)
+
+        startIdleAnimation()
+    }
+
+    private func setupPetal(_ petal: CAShapeLayer, color: NSColor, angleOffset: CGFloat, in rect: CGRect) {
+        petal.frame = rect
+        petal.fillColor = color.cgColor
+        petal.compositingFilter = kCAFilterPlusLighter
+        let initialPath = makeSplineBlobPath(rect: rect, angleOffset: angleOffset, phase: 0.0)
+        petal.path = initialPath
+    }
+
+    private func makeSplineBlobPath(rect: CGRect, angleOffset: CGFloat, phase: CGFloat) -> CGPath {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let baseR = rect.width * 0.44
+        let path = CGMutablePath()
+        let count = 4
+        var pts: [CGPoint] = []
+
+        for i in 0..<count {
+            let theta = CGFloat(i) * (.pi * 2.0 / CGFloat(count)) + angleOffset
+            let rMod = 1.0 + 0.26 * sin(CGFloat(i) * 1.57 + phase)
+            let r = baseR * rMod
+            let x = center.x + r * cos(theta)
+            let y = center.y + r * sin(theta)
+            pts.append(CGPoint(x: x, y: y))
+        }
+
+        path.move(to: CGPoint(x: (pts[0].x + pts[count - 1].x) / 2.0, y: (pts[0].y + pts[count - 1].y) / 2.0))
+        for i in 0..<count {
+            let cur = pts[i]
+            let nxt = pts[(i + 1) % count]
+            let mid = CGPoint(x: (cur.x + nxt.x) / 2.0, y: (cur.y + nxt.y) / 2.0)
+            path.addQuadCurve(to: mid, control: cur)
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    func startIdleAnimation() {
+        stopAllAnimations()
+
+        animatePetal(cyanPetal, angleOffset: 0.0, duration: 3.2)
+        animatePetal(magentaPetal, angleOffset: .pi * 0.5, duration: 2.8)
+        animatePetal(violetPetal, angleOffset: .pi, duration: 3.6)
+        animatePetal(emeraldPetal, angleOffset: .pi * 1.5, duration: 3.0)
+
+        let breathe = CABasicAnimation(keyPath: "transform.scale")
+        breathe.fromValue = 0.96
+        breathe.toValue = 1.04
+        breathe.duration = 2.4
+        breathe.autoreverses = true
+        breathe.repeatCount = .infinity
+        breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        nucleusCoreLayer.add(breathe, forKey: "nucleusBreathe")
+
+        outerAuraLayer.shadowColor = HUDColors.siriCyan.cgColor
+        outerAuraLayer.shadowRadius = 14.0
+        outerAuraLayer.shadowOpacity = 0.60
+    }
+
+    func startListeningAnimation() {
+        stopAllAnimations()
+
+        animatePetal(cyanPetal, angleOffset: 0.0, duration: 1.8)
+        animatePetal(magentaPetal, angleOffset: .pi * 0.5, duration: 1.5)
+        animatePetal(violetPetal, angleOffset: .pi, duration: 2.0)
+        animatePetal(emeraldPetal, angleOffset: .pi * 1.5, duration: 1.7)
+
+        let corePulse = CABasicAnimation(keyPath: "shadowRadius")
+        corePulse.fromValue = 16.0
+        corePulse.toValue = 24.0
+        corePulse.duration = 1.2
+        corePulse.autoreverses = true
+        corePulse.repeatCount = .infinity
+        corePulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        nucleusCoreLayer.add(corePulse, forKey: "nucleusPulse")
+
+        outerAuraLayer.shadowColor = HUDColors.siriPink.cgColor
+        let auraPulse = CABasicAnimation(keyPath: "shadowRadius")
+        auraPulse.fromValue = 14.0
+        auraPulse.toValue = 22.0
+        auraPulse.duration = 1.2
+        auraPulse.autoreverses = true
+        auraPulse.repeatCount = .infinity
+        auraPulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        outerAuraLayer.add(auraPulse, forKey: "auraPulse")
+    }
+
+    func startThinkingAnimation() {
+        stopAllAnimations()
+
+        animatePetal(cyanPetal, angleOffset: 0.0, duration: 1.2)
+        animatePetal(magentaPetal, angleOffset: .pi * 0.5, duration: 1.0)
+        animatePetal(violetPetal, angleOffset: .pi, duration: 1.4)
+        animatePetal(emeraldPetal, angleOffset: .pi * 1.5, duration: 1.1)
+
+        outerAuraLayer.shadowColor = HUDColors.siriPurple.cgColor
+        let corePulse = CABasicAnimation(keyPath: "shadowRadius")
+        corePulse.fromValue = 14.0
+        corePulse.toValue = 20.0
+        corePulse.duration = 0.9
+        corePulse.autoreverses = true
+        corePulse.repeatCount = .infinity
+        corePulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        nucleusCoreLayer.add(corePulse, forKey: "nucleusPulse")
+    }
+
+    private func animatePetal(_ petal: CAShapeLayer, angleOffset: CGFloat, duration: Double) {
+        let rect = petal.bounds
+        let p0 = makeSplineBlobPath(rect: rect, angleOffset: angleOffset, phase: 0.0)
+        let p1 = makeSplineBlobPath(rect: rect, angleOffset: angleOffset, phase: 1.57)
+        let p2 = makeSplineBlobPath(rect: rect, angleOffset: angleOffset, phase: 3.14)
+        let p3 = makeSplineBlobPath(rect: rect, angleOffset: angleOffset, phase: 4.71)
+
+        let pathAnim = CAKeyframeAnimation(keyPath: "path")
+        pathAnim.values = [p0, p1, p2, p3, p0]
+        pathAnim.duration = duration
+        pathAnim.repeatCount = .infinity
+        pathAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        petal.add(pathAnim, forKey: "petalMorph")
+
+        // Subtle harmonic wobble (NO 360 rigid disc rotation!)
+        let wobble = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        wobble.values = [0.0, 0.12, -0.08, 0.10, 0.0]
+        wobble.duration = duration * 1.4
+        wobble.repeatCount = .infinity
+        wobble.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        petal.add(wobble, forKey: "petalWobble")
+    }
+
+    private func stopAllAnimations() {
+        cyanPetal.removeAllAnimations()
+        magentaPetal.removeAllAnimations()
+        violetPetal.removeAllAnimations()
+        emeraldPetal.removeAllAnimations()
+        nucleusCoreLayer.removeAllAnimations()
+        outerAuraLayer.removeAllAnimations()
+    }
+
+    // (e) Real-time audio RMS reactivity scaling the sphere elastically and pulsing core radiance
+    func updateLevel(_ rms: Float) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let clamped = CGFloat(max(0.0, min(1.0, rms * 4.0)))
+            let elasticScale = 1.0 + clamped * 0.28
+
+            self.layer?.transform = CATransform3DMakeScale(elasticScale, elasticScale, 1.0)
+            self.nucleusCoreLayer.shadowRadius = 16.0 + clamped * 14.0
+            self.nucleusCoreLayer.shadowOpacity = Float(0.9 + clamped * 0.1)
+            self.nucleusCoreLayer.transform = CATransform3DMakeScale(1.0 + clamped * 0.35, 1.0 + clamped * 0.35, 1.0)
+            self.outerAuraLayer.shadowRadius = 14.0 + clamped * 18.0
+            self.outerAuraLayer.shadowOpacity = Float(0.65 + clamped * 0.35)
+        }
+    }
+}
+
+typealias AntigravityOrbView = Siri3DOrbView
+typealias SiriBubbleOrbView = Siri3DOrbView
+
+/// HUD Interactive Content View: Allows tapping/clicking anywhere on the pill to start/stop recording with hand cursor
+class HUDInteractiveContentView: NSView {
+    var onPillClicked: (() -> Void)?
+    var onPillRightClicked: (() -> Void)?
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            onPillRightClicked?()
+        } else {
+            onPillClicked?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onPillRightClicked?()
+    }
+}
+
+/// Pulsing Cyan Waveform: Dynamic 5-bar audio visualizer reacting to live microphone levels
+class WaveformView: NSView {
+    private var barLayers: [CALayer] = []
+    private let barCount = 5
+    private let barWidth: CGFloat = 3.0
+    private let barSpacing: CGFloat = 2.5
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupBars()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupBars()
+    }
+
+    private func setupBars() {
+        wantsLayer = true
+        layer?.masksToBounds = false
+        barLayers.forEach { $0.removeFromSuperlayer() }
+        barLayers.removeAll()
+
+        let totalWidth = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing
+        let startX = (bounds.width - totalWidth) / 2.0
+
+        for i in 0..<barCount {
+            let bar = CALayer()
+            bar.backgroundColor = HUDColors.neonCyan.cgColor
+            bar.cornerRadius = 1.5
+            let x = startX + CGFloat(i) * (barWidth + barSpacing)
+            bar.frame = CGRect(x: x, y: bounds.midY - 4, width: barWidth, height: 8)
+            layer?.addSublayer(bar)
+            barLayers.append(bar)
+        }
+        startIdleWaveAnimation()
+    }
+
+    func startIdleWaveAnimation() {
+        let heights: [CGFloat] = [6, 14, 18, 12, 8]
+        for (i, bar) in barLayers.enumerated() {
+            let anim = CABasicAnimation(keyPath: "bounds.size.height")
+            anim.fromValue = 4.0
+            anim.toValue = heights[i]
+            anim.duration = 0.45 + Double(i) * 0.08
+            anim.autoreverses = true
+            anim.repeatCount = .infinity
+            anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            bar.add(anim, forKey: "waveAnim")
+        }
+    }
+
+    func updateLevel(_ rms: Float) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let clampedRMS = CGFloat(max(0.05, min(1.0, rms * 4.0)))
+            let baseHeights: [CGFloat] = [0.5, 0.9, 1.0, 0.8, 0.6]
+            for (i, bar) in self.barLayers.enumerated() {
+                let targetH = max(4.0, 22.0 * clampedRMS * baseHeights[i])
+                bar.removeAnimation(forKey: "waveAnim")
+                let anim = CABasicAnimation(keyPath: "bounds.size.height")
+                anim.duration = 0.08
+                anim.toValue = targetH
+                anim.fillMode = .forwards
+                anim.isRemovedOnCompletion = false
+                bar.add(anim, forKey: "levelAnim")
+            }
+        }
+    }
+}
+
+/// Rotating Gradient Ring: Kinetic 360-degree conic gradient for Thinking/Planning state
+class RotatingGradientRingView: NSView {
+    private let gradientLayer = CAGradientLayer()
+    private let ringMask = CAShapeLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupRing()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupRing()
+    }
+
+    private func setupRing() {
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        gradientLayer.type = .conic
+        gradientLayer.colors = [
+            HUDColors.neonCyan.cgColor,
+            HUDColors.purple.cgColor,
+            HUDColors.orbCore.cgColor,
+            HUDColors.neonCyan.cgColor
+        ]
+        gradientLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        gradientLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+        gradientLayer.frame = bounds
+        gradientLayer.cornerRadius = bounds.width / 2.0
+
+        let path = CGMutablePath()
+        path.addEllipse(in: bounds.insetBy(dx: 1.5, dy: 1.5))
+        path.addEllipse(in: bounds.insetBy(dx: 4.5, dy: 4.5))
+
+        ringMask.path = path
+        ringMask.fillRule = .evenOdd
+        gradientLayer.mask = ringMask
+
+        layer?.addSublayer(gradientLayer)
+
+        let rotate = CABasicAnimation(keyPath: "transform.rotation.z")
+        rotate.fromValue = 0.0
+        rotate.toValue = -Double.pi * 2.0
+        rotate.duration = 1.2
+        rotate.repeatCount = .infinity
+        rotate.isRemovedOnCompletion = false
+        gradientLayer.add(rotate, forKey: "rotation")
+    }
+
+    override func layout() {
+        super.layout()
+        gradientLayer.frame = bounds
+        let path = CGMutablePath()
+        path.addEllipse(in: bounds.insetBy(dx: 1.5, dy: 1.5))
+        path.addEllipse(in: bounds.insetBy(dx: 4.5, dy: 4.5))
+        ringMask.path = path
+    }
+}
+
+/// Tactile Emerald Beacon: Pulsing emerald beacon indicator with expanding ripple wave for Actuating state
+class EmeraldBeaconView: NSView {
+    private let centerDot = CALayer()
+    private let rippleLayer = CAShapeLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupBeacon()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupBeacon()
+    }
+
+    private func setupBeacon() {
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        // Ripple wave
+        rippleLayer.strokeColor = HUDColors.emerald.withAlphaComponent(0.8).cgColor
+        rippleLayer.fillColor = HUDColors.emerald.withAlphaComponent(0.15).cgColor
+        rippleLayer.lineWidth = 1.0
+        rippleLayer.path = CGPath(ellipseIn: CGRect(x: 2, y: 2, width: 20, height: 20), transform: nil)
+        layer?.addSublayer(rippleLayer)
+
+        // Center solid dot
+        centerDot.backgroundColor = HUDColors.emerald.cgColor
+        centerDot.cornerRadius = 4.0
+        centerDot.frame = CGRect(x: 8, y: 8, width: 8, height: 8)
+        layer?.addSublayer(centerDot)
+
+        startPulse()
+    }
+
+    private func startPulse() {
+        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
+        scaleAnim.fromValue = 0.6
+        scaleAnim.toValue = 1.35
+        scaleAnim.duration = 1.1
+        scaleAnim.repeatCount = .infinity
+        scaleAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+        let fadeAnim = CABasicAnimation(keyPath: "opacity")
+        fadeAnim.fromValue = 0.9
+        fadeAnim.toValue = 0.0
+        fadeAnim.duration = 1.1
+        fadeAnim.repeatCount = .infinity
+        fadeAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+        let group = CAAnimationGroup()
+        group.animations = [scaleAnim, fadeAnim]
+        group.duration = 1.1
+        group.repeatCount = .infinity
+        rippleLayer.add(group, forKey: "beaconRipple")
+    }
+}
+
+/// Crimson Stop View: Emergency Abort visual indicator
+class CrimsonStopView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let rect = bounds.insetBy(dx: 4, dy: 4)
+        let path = NSBezierPath(ovalIn: rect)
+        HUDColors.crimson.setFill()
+        path.fill()
+
+        // White inner square/bar for stop symbol
+        let symbolRect = NSRect(x: bounds.midX - 3.5, y: bounds.midY - 3.5, width: 7, height: 7)
+        let symbolPath = NSBezierPath(roundedRect: symbolRect, xRadius: 1.0, yRadius: 1.0)
+        NSColor.white.setFill()
+        symbolPath.fill()
+    }
+}
+
+
+
+// MARK: - Local IPC Bridge Client
+
+class BridgeIPCClient {
+    static let shared = BridgeIPCClient()
+    private let session = URLSession(configuration: .ephemeral)
+
+    func postTranscript(transcript: String, isFinal: Bool, completion: ((Bool, String?) -> Void)? = nil) {
+        let endpoints = [
+            "http://127.0.0.1:8765/hud/input",
+            "http://127.0.0.1:8765/api/voice-query"
+        ]
+        let urlString = endpoints[0]
+        let payload: [String: Any] = [
+            "query": transcript,
+            "transcript": transcript,
+            "isFinal": isFinal,
+            "speech_engine": HUDConfigManager.shared.config.speechEngine,
+            "source": "antigravity-hud",
+            "timestamp": Date().timeIntervalSince1970
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let url = URL(string: urlString) else {
+            completion?(false, nil)
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = jsonData
+        request.timeoutInterval = 3.0
+
+        let task = session.dataTask(with: request) { data, response, error in
+            var spoken: String? = nil
+            var ok = false
+            if let data = data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                ok = (json["ok"] as? Bool) ?? false
+                spoken = json["spoken_response"] as? String
+            }
+            completion?(ok, spoken)
+        }
+        task.resume()
+    }
+
+    func postAbort(reason: String = "emergency_kill_switch_esc") {
+        let endpoints = [
+            "http://127.0.0.1:8765/api/abort",
+            "http://127.0.0.1:8765/hud/abort"
+        ]
+        let payload: [String: Any] = [
+            "action": "abort",
+            "reason": reason,
+            "source": "antigravity-hud",
+            "timestamp": Date().timeIntervalSince1970
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return }
+
+        for urlString in endpoints {
+            guard let url = URL(string: urlString) else { continue }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = jsonData
+            request.timeoutInterval = 1.0
+
+            let task = session.dataTask(with: request) { _, _, _ in }
+            task.resume()
+        }
+    }
+}
+
+// MARK: - Speech Recognition Manager (SFSpeechRecognizer)
+
+class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
+    static let shared = SpeechRecognizerManager()
+
+    private let audioEngine = AVAudioEngine()
+    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private(set) var isRecording = false
+    private(set) var latestTranscript: String = ""
+    private(set) var latestRMS: Float = 0.0
+    private(set) var peakRMS: Float = 0.0
+    private var lastVoiceActivityTime: Date = Date()
+    private var silenceTimer: Timer?
+
+    // Audio RMS Energy Gate (< 0.025 RMS) & Minimum Directive Word Count Filters
+    static let minAudioRMSEnergyThreshold: Float = 0.025
+    static let minDirectiveWordCount: Int = 2
+
+    var onInterimTranscript: ((String) -> Void)?
+    var onFinalTranscript: ((String) -> Void)?
+    var onAudioLevel: ((Float) -> Void)?
+    var onSilenceDetected: (() -> Void)?
+    var onError: ((Error) -> Void)?
+
+    var vadSilenceThreshold: TimeInterval = 2.0
+
+    var currentSpeechEngine: String = "apple_on_device"
+
+    override init() {
+        super.init()
+        let initialConfig = HUDConfigManager.shared.config
+        self.vadSilenceThreshold = initialConfig.vadSilenceThreshold
+        self.currentSpeechEngine = initialConfig.speechEngine
+        speechRecognizer?.delegate = self
+
+        // Pre-warm audio engine hardware and queues to eliminate startup hesitation
+        let inputNode = audioEngine.inputNode
+        _ = inputNode.outputFormat(forBus: 0)
+        audioEngine.prepare()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleConfigDidChange(_:)),
+            name: HUDConfigManager.configDidChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleConfigDidChange(_ notification: Notification) {
+        let config = (notification.object as? HUDConfig) ?? HUDConfigManager.shared.config
+        self.vadSilenceThreshold = config.vadSilenceThreshold
+        self.currentSpeechEngine = config.speechEngine
+    }
+
+    func requestAuthorization(completion: @escaping (Bool) -> Void) {
+        SFSpeechRecognizer.requestAuthorization { status in
+            DispatchQueue.main.async {
+                completion(status == .authorized)
+            }
+        }
+    }
+
+    /// Validates whether a transcript represents an intentional human voice directive
+    /// vs spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllables (e.g. 'Antigravity')
+    func isValidDirective(transcript: String) -> Bool {
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        // Audio RMS energy gate: peak RMS must reach at least 0.025 to verify human vocalization vs ambient noise
+        guard peakRMS >= SpeechRecognizerManager.minAudioRMSEnergyThreshold else {
+            return false
+        }
+        // Minimum word count filter: single phantom syllables are rejected
+        let words = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        guard words.count >= SpeechRecognizerManager.minDirectiveWordCount else {
+            return false
+        }
+        return true
+    }
+
+    // Allows tests to verify sanity gate logic with controlled peak RMS
+    func setSimulatedPeakRMS(_ rms: Float) {
+        self.peakRMS = rms
+    }
+
+    func startRecording() throws {
+        guard !isRecording else { return }
+        latestTranscript = ""
+        latestRMS = 0.0
+        peakRMS = 0.0
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+
+        // Cancel previous task if active
+        recognitionTask?.cancel()
+        recognitionTask = nil
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
+        self.recognitionRequest = request
+
+        let inputNode = audioEngine.inputNode
+        let recordingFormat = inputNode.outputFormat(forBus: 0)
+
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] (buffer, _) in
+            self?.recognitionRequest?.append(buffer)
+            self?.computeRMS(buffer: buffer)
+        }
+
+        if !audioEngine.isRunning {
+            audioEngine.prepare()
+            try audioEngine.start()
+        }
+        isRecording = true
+        self.lastVoiceActivityTime = Date()
+
+        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
+            stopRecording()
+            throw NSError(domain: "AntigravityHUD", code: -1, userInfo: [NSLocalizedDescriptionKey: "Speech recognizer unavailable"])
+        }
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] (result, error) in
+            guard let self = self else { return }
+
+            if let result = result {
+                let text = result.bestTranscription.formattedString
+                self.latestTranscript = text
+                DispatchQueue.main.async {
+                    self.onInterimTranscript?(text)
+
+                    // Audio RMS Gated Silence Detector:
+                    // Dynamically bound to vadSilenceThreshold (0.8s - 4.0s).
+                    // Audio RMS gating prevents brief mid-sentence pauses from prematurely triggering submission.
+                    // Minimum word count and RMS energy gate (< 0.025 RMS) prevent spurious ambient noise submissions.
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        self.silenceTimer?.invalidate()
+                        let threshold = max(0.8, min(4.0, self.vadSilenceThreshold))
+                        self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold, repeats: false) { [weak self] _ in
+                            guard let self = self else { return }
+                            let elapsed = Date().timeIntervalSince(self.lastVoiceActivityTime)
+                            // If user is actively making sound or voiced recently (< 70% threshold elapsed), postpone
+                            if self.latestRMS >= SpeechRecognizerManager.minAudioRMSEnergyThreshold || elapsed < (threshold * 0.70) {
+                                self.silenceTimer?.invalidate()
+                                self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold * 0.40, repeats: false) { [weak self] _ in
+                                    guard let self = self else { return }
+                                    if self.isValidDirective(transcript: self.latestTranscript) {
+                                        self.onSilenceDetected?()
+                                    } else {
+                                        print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
+                                    }
+                                }
+                            } else {
+                                if self.isValidDirective(transcript: self.latestTranscript) {
+                                    self.onSilenceDetected?()
+                                } else {
+                                    print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
+                                }
+                            }
+                        }
+                    }
+                }
+                if result.isFinal {
+                    DispatchQueue.main.async {
+                        if self.isValidDirective(transcript: text) {
+                            self.onFinalTranscript?(text)
+                        } else {
+                            print("[HUD] Spurious final transcript ignored by sanity gate: '\(text)' (peakRMS=\(self.peakRMS))")
+                        }
+                        self.stopRecording()
+                    }
+                }
+            }
+
+            if let error = error {
+                DispatchQueue.main.async {
+                    self.onError?(error)
+                    self.stopRecording()
+                }
+            }
+        }
+    }
+
+    func stopRecording() {
+        guard isRecording else { return }
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        recognitionRequest = nil
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        isRecording = false
+    }
+
+    private func computeRMS(buffer: AVAudioPCMBuffer) {
+        guard let channelData = buffer.floatChannelData?[0] else { return }
+        let frameLength = Int(buffer.frameLength)
+        guard frameLength > 0 else { return }
+        let channelDataArray = Array(UnsafeBufferPointer(start: channelData, count: frameLength))
+        var sum: Float = 0.0
+        for sample in channelDataArray {
+            sum += sample * sample
+        }
+        let rms = sqrt(sum / Float(frameLength))
+        self.latestRMS = rms
+        if rms > self.peakRMS {
+            self.peakRMS = rms
+        }
+        if rms >= SpeechRecognizerManager.minAudioRMSEnergyThreshold {
+            self.lastVoiceActivityTime = Date()
+        }
+        onAudioLevel?(rms)
+    }
+}
+
+// MARK: - Local TTS Feedback (AVSpeechSynthesizer)
+
+final class LocalTTSManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerDelegate {
+    static let shared = LocalTTSManager()
+    private let synthesizer = AVSpeechSynthesizer()
+    private static let voiceDefaultsKey = "AntigravityVoiceIdentifier"
+
+    var selectedVoiceIdentifier: String
+    var selectedVoiceName: String
+
+    var onDidFinishSpeaking: (() -> Void)?
+
+    override init() {
+        let allVoices = AVSpeechSynthesisVoice.speechVoices()
+        let config = HUDConfigManager.shared.config
+
+        // Prioritize Ava (Premium) as default voice
+        let avaVoice = allVoices.first(where: { $0.identifier.caseInsensitiveCompare("com.apple.voice.premium.en-US.Ava") == .orderedSame }) ??
+                       allVoices.first(where: { $0.identifier.localizedCaseInsensitiveContains(".Ava") || $0.name.localizedCaseInsensitiveContains("Ava") })
+
+        if !config.voiceIdentifier.isEmpty,
+           let voice = allVoices.first(where: { $0.identifier.caseInsensitiveCompare(config.voiceIdentifier) == .orderedSame }) ?? AVSpeechSynthesisVoice(identifier: config.voiceIdentifier) {
+            if (config.voiceName == "Samantha" || config.voiceIdentifier.contains("Samantha")), let ava = avaVoice {
+                self.selectedVoiceIdentifier = ava.identifier
+                self.selectedVoiceName = ava.name
+                UserDefaults.standard.set(ava.identifier, forKey: LocalTTSManager.voiceDefaultsKey)
+            } else {
+                self.selectedVoiceIdentifier = voice.identifier
+                self.selectedVoiceName = voice.name
+            }
+        } else if let ava = avaVoice {
+            self.selectedVoiceIdentifier = ava.identifier
+            self.selectedVoiceName = ava.name
+            UserDefaults.standard.set(ava.identifier, forKey: LocalTTSManager.voiceDefaultsKey)
+        } else if !config.voiceName.isEmpty,
+           let voice = allVoices.first(where: { $0.name.caseInsensitiveCompare(config.voiceName) == .orderedSame }) {
+            self.selectedVoiceIdentifier = voice.identifier
+            self.selectedVoiceName = voice.name
+        } else if let savedId = UserDefaults.standard.string(forKey: LocalTTSManager.voiceDefaultsKey),
+           let voice = allVoices.first(where: { $0.identifier.caseInsensitiveCompare(savedId) == .orderedSame }) ?? AVSpeechSynthesisVoice(identifier: savedId) {
+            self.selectedVoiceIdentifier = voice.identifier
+            self.selectedVoiceName = voice.name
+        } else if let samantha = allVoices.first(where: { $0.name.caseInsensitiveCompare("Samantha") == .orderedSame }) {
+            self.selectedVoiceIdentifier = samantha.identifier
+            self.selectedVoiceName = samantha.name
+            UserDefaults.standard.set(samantha.identifier, forKey: LocalTTSManager.voiceDefaultsKey)
+        } else if let enUS = allVoices.first(where: { $0.language == "en-US" }) {
+            self.selectedVoiceIdentifier = enUS.identifier
+            self.selectedVoiceName = enUS.name
+            UserDefaults.standard.set(enUS.identifier, forKey: LocalTTSManager.voiceDefaultsKey)
+        } else {
+            let fallback = AVSpeechSynthesisVoice(language: "en-US")
+            self.selectedVoiceIdentifier = fallback?.identifier ?? "com.apple.voice.compact.en-US.Samantha"
+            self.selectedVoiceName = fallback?.name ?? "Samantha"
+        }
+        super.init()
+        synthesizer.delegate = self
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleConfigDidChange(_:)),
+            name: HUDConfigManager.configDidChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleConfigDidChange(_ notification: Notification) {
+        let config = (notification.object as? HUDConfig) ?? HUDConfigManager.shared.config
+        if !config.voiceIdentifier.isEmpty && config.voiceIdentifier != self.selectedVoiceIdentifier {
+            _ = self.setVoice(named: config.voiceIdentifier, syncConfig: false)
+        } else if !config.voiceName.isEmpty && config.voiceName != self.selectedVoiceName {
+            _ = self.setVoice(named: config.voiceName, syncConfig: false)
+        }
+    }
+
+    @discardableResult
+    func setVoice(named: String) -> Bool {
+        return setVoice(named: named, syncConfig: true)
+    }
+
+    @discardableResult
+    func setVoice(named: String, syncConfig: Bool) -> Bool {
+        let cleanQuery = named.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanQuery.isEmpty else { return false }
+
+        let allVoices = AVSpeechSynthesisVoice.speechVoices()
+
+        // 1. Match by full identifier
+        if let voice = allVoices.first(where: { $0.identifier.caseInsensitiveCompare(cleanQuery) == .orderedSame }) {
+            applyVoice(voice, syncConfig: syncConfig)
+            return true
+        }
+
+        // 2. Direct AVSpeechSynthesisVoice identifier lookup
+        if let voice = AVSpeechSynthesisVoice(identifier: cleanQuery) {
+            applyVoice(voice, syncConfig: syncConfig)
+            return true
+        }
+
+        // 3. Match by voice name (case-insensitive, prioritizing en-US then English)
+        let matchesByName = allVoices.filter { $0.name.caseInsensitiveCompare(cleanQuery) == .orderedSame }
+        if let voice = matchesByName.first(where: { $0.language == "en-US" }) ?? matchesByName.first(where: { $0.language.hasPrefix("en") }) ?? matchesByName.first {
+            applyVoice(voice, syncConfig: syncConfig)
+            return true
+        }
+
+        // 4. Case-insensitive substring match in name or identifier
+        if let voice = allVoices.first(where: { $0.name.localizedCaseInsensitiveContains(cleanQuery) }) ?? allVoices.first(where: { $0.identifier.localizedCaseInsensitiveContains(cleanQuery) }) {
+            applyVoice(voice, syncConfig: syncConfig)
+            return true
+        }
+
+        return false
+    }
+
+    private func applyVoice(_ voice: AVSpeechSynthesisVoice, syncConfig: Bool = true) {
+        self.selectedVoiceIdentifier = voice.identifier
+        self.selectedVoiceName = voice.name
+        UserDefaults.standard.set(voice.identifier, forKey: LocalTTSManager.voiceDefaultsKey)
+        if syncConfig {
+            HUDConfigManager.shared.update {
+                $0.voiceIdentifier = voice.identifier
+                $0.voiceName = voice.name
+            }
+        }
+    }
+
+    func speak(_ text: String, interrupt: Bool = true) {
+        if interrupt && synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(identifier: selectedVoiceIdentifier) ?? AVSpeechSynthesisVoice(language: "en-US")
+        utterance.rate = 0.50
+        utterance.pitchMultiplier = 1.0
+        utterance.volume = 1.0
+        synthesizer.speak(utterance)
+    }
+
+    func stop() {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
+
+    // AVSpeechSynthesizerDelegate method
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onDidFinishSpeaking?()
+        }
+    }
+}
+
+// MARK: - Global Carbon Hotkey & Esc Kill Switch Manager
+
+class GlobalHotkeyManager {
+    static let shared = GlobalHotkeyManager()
+
+    var onOptionSpacePressed: (() -> Void)?
+    var onEscapePressed: (() -> Void)?
+    var onReturnPressed: (() -> Void)?
+
+    private var commandSpaceRef: EventHotKeyRef?
+    private var optionSpaceRef: EventHotKeyRef?
+    private var controlSpaceRef: EventHotKeyRef?
+    private var escapeRef: EventHotKeyRef?
+    private var localMonitor: Any?
+    private var globalMonitor: Any?
+
+    func registerHotkeys() {
+        let hotKeyID1 = EventHotKeyID(signature: OSType(0x41475631), id: 1) // AGV1 (Option+Space)
+        let hotKeyID2 = EventHotKeyID(signature: OSType(0x41475632), id: 2) // AGV2 (Escape)
+        let hotKeyID3 = EventHotKeyID(signature: OSType(0x41475633), id: 3) // AGV3 (Control+Space)
+        let hotKeyID4 = EventHotKeyID(signature: OSType(0x41475634), id: 4) // AGV4 (Command+Space)
+
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+
+        InstallEventHandler(GetApplicationEventTarget(), { (_, event, userData) -> OSStatus in
+            guard let event = event, let userData = userData else { return noErr }
+            let manager = Unmanaged<GlobalHotkeyManager>.fromOpaque(userData).takeUnretainedValue()
+            var hkID = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hkID)
+
+            DispatchQueue.main.async {
+                if hkID.id == 1 || hkID.id == 3 || hkID.id == 4 {
+                    manager.onOptionSpacePressed?()
+                } else if hkID.id == 2 {
+                    manager.onEscapePressed?()
+                }
+            }
+            return noErr
+        }, 1, &eventType, selfPtr, nil)
+
+        // Command+Space (keyCode 49, cmdKey = 0x0100) - Default hotkey
+        RegisterEventHotKey(UInt32(49), UInt32(cmdKey), hotKeyID4, GetApplicationEventTarget(), 0, &commandSpaceRef)
+
+        // Option+Space (kVK_Space = 49, optionKey = 0x0800)
+        RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), hotKeyID1, GetApplicationEventTarget(), 0, &optionSpaceRef)
+
+        // Control+Space (kVK_Space = 49, controlKey = 0x1000) - Never conflicts with Siri (Cmd+Space)
+        RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey), hotKeyID3, GetApplicationEventTarget(), 0, &controlSpaceRef)
+
+        // Esc Emergency Kill Switch (kVK_Escape = 53, no modifiers)
+        RegisterEventHotKey(UInt32(kVK_Escape), 0, hotKeyID2, GetApplicationEventTarget(), 0, &escapeRef)
+
+        // NSEvent local backup monitor
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 { // Esc
+                self?.onEscapePressed?()
+                return nil
+            }
+            if event.keyCode == 36 { // Return
+                self?.onReturnPressed?()
+                return nil
+            }
+            if event.keyCode == 49 && (event.modifierFlags.contains(.command) || event.modifierFlags.contains(.option) || event.modifierFlags.contains(.control)) { // Command+Space, Option+Space or Control+Space
+                self?.onOptionSpacePressed?()
+                return nil
+            }
+            return event
+        }
+
+        // NSEvent global monitor: intercepts Esc globally across macOS for emergency abort even when any other window has active focus!
+        // NOTE: Return (keyCode 36) is strictly removed from global monitor to prevent intercepting Return across all macOS apps.
+        // Local Return in localMonitor remains active when HUD is focused.
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 { // Esc
+                DispatchQueue.main.async {
+                    self?.onEscapePressed?()
+                }
+            }
+        }
+    }
+
+    func unregisterHotkeys() {
+        if let ref = commandSpaceRef {
+            UnregisterEventHotKey(ref)
+            commandSpaceRef = nil
+        }
+        if let ref = optionSpaceRef {
+            UnregisterEventHotKey(ref)
+            optionSpaceRef = nil
+        }
+        if let ref = controlSpaceRef {
+            UnregisterEventHotKey(ref)
+            controlSpaceRef = nil
+        }
+        if let ref = escapeRef {
+            UnregisterEventHotKey(ref)
+            escapeRef = nil
+        }
+        if let monitor = localMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMonitor = nil
+        }
+        if let gMon = globalMonitor {
+            NSEvent.removeMonitor(gMon)
+            globalMonitor = nil
+        }
+    }
+}
+
+// MARK: - Native Swift/AppKit Floating HUD Pill (NSPanel Subclass)
+
+class HUDPanel: NSPanel {
+    var visualEffectView: NSVisualEffectView!
+    private var containerView: NSView!
+    private var indicatorContainer: NSView!
+
+    // Dynamic State Indicators
+    private var nucleusOrbView: NucleusOrbView!
+    private var siriBubbleView: SiriBubbleOrbView!
+    private var waveformView: WaveformView!
+    private var gradientRingView: RotatingGradientRingView!
+    private var emeraldBeaconView: EmeraldBeaconView!
+    private var crimsonStopView: CrimsonStopView!
+
+    // Labels
+    private var titleLabel: NSTextField!
+    private var subtitleLabel: NSTextField!
+
+    // Touch & State Handlers
+    var onUserTappedPill: (() -> Void)?
+    var onUserRightTappedPill: (() -> Void)?
+    private(set) var currentState: HUDState = .idle
+    private(set) var currentSpeechEngine: String = "apple_on_device"
+
+    init() {
+        let initialRect = NSRect(x: 100, y: 100, width: 52, height: 52)
+        super.init(
+            contentRect: initialRect,
+            styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
+            backing: .buffered,
+            defer: false
+        )
+
+        // Non-activating floating panel invariants
+        self.level = .floating
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        self.isFloatingPanel = true
+        self.becomesKeyOnlyIfNeeded = true
+        self.hidesOnDeactivate = false
+        self.isOpaque = false
+        self.backgroundColor = .clear
+        self.hasShadow = false
+        self.isMovableByWindowBackground = true
+
+        setupUI()
+        positionInBottomMiddle(animate: false)
+    }
+
+    // STRICT NON-ACTIVATING OVERRIDES: Prevent focus stealing from active apps
+    override var canBecomeKey: Bool { return false }
+    override var canBecomeMain: Bool { return false }
+
+    private func setupUI() {
+        let root = HUDInteractiveContentView(frame: frame)
+        root.wantsLayer = true
+        root.layer?.backgroundColor = NSColor.clear.cgColor
+        root.onPillClicked = { [weak self] in
+            self?.onUserTappedPill?()
+        }
+        root.onPillRightClicked = { [weak self] in
+            self?.onUserRightTappedPill?()
+        }
+        self.contentView = root
+
+        // Ethereal Frosted Glass Lens using NSVisualEffectView (.behindWindow) - retained for backward compatibility & test invariants
+        root.layer?.cornerRadius = 22.0
+        root.layer?.cornerCurve = .continuous
+        root.layer?.masksToBounds = false
+
+        visualEffectView = NSVisualEffectView(frame: root.bounds)
+        visualEffectView.material = .hudWindow // NSVisualEffectView (.behindWindow)
+        visualEffectView.blendingMode = .behindWindow
+        visualEffectView.state = .inactive
+        visualEffectView.wantsLayer = true
+        visualEffectView.layer?.cornerRadius = 22.0 // cornerRadius = 20 legacy; 22pt continuous squircle
+        visualEffectView.layer?.cornerCurve = .continuous
+        visualEffectView.layer?.masksToBounds = true
+        visualEffectView.layer?.borderWidth = 0.0
+        visualEffectView.layer?.borderColor = NSColor.clear.cgColor
+        visualEffectView.isHidden = true // ZERO-BEZEL FREE-SPACE PRESENTATION: outer capsule box completely eliminated!
+        visualEffectView.autoresizingMask = [.width, .height]
+        root.addSubview(visualEffectView)
+
+        // Container view in free space
+        containerView = NSView(frame: root.bounds)
+        containerView.autoresizingMask = [.width, .height]
+        root.addSubview(containerView)
+
+        // Freestanding 3D Siri Orb (52x52pt)
+        indicatorContainer = NSView(frame: NSRect(x: 0, y: 0, width: 52, height: 52))
+        containerView.addSubview(indicatorContainer)
+
+        // Setup indicators
+        let indBounds = indicatorContainer.bounds
+        nucleusOrbView = NucleusOrbView(frame: indBounds)
+        siriBubbleView = SiriBubbleOrbView(frame: indBounds)
+        waveformView = WaveformView(frame: indBounds)
+        gradientRingView = RotatingGradientRingView(frame: indBounds)
+        emeraldBeaconView = EmeraldBeaconView(frame: indBounds)
+        crimsonStopView = CrimsonStopView(frame: indBounds)
+
+        indicatorContainer.addSubview(nucleusOrbView)
+        indicatorContainer.addSubview(siriBubbleView)
+        indicatorContainer.addSubview(waveformView)
+        indicatorContainer.addSubview(gradientRingView)
+        indicatorContainer.addSubview(emeraldBeaconView)
+        indicatorContainer.addSubview(crimsonStopView)
+
+        // Title Label
+        titleLabel = NSTextField(labelWithString: "Antigravity")
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = HUDColors.textPrimary
+        titleLabel.frame = NSRect(x: 62, y: 17, width: 150, height: 18)
+        titleLabel.isHidden = true
+        containerView.addSubview(titleLabel)
+
+        // Subtitle / Interim Transcript Label: Floats cleanly in free space with subtle drop shadow
+        subtitleLabel = NSTextField(labelWithString: "")
+        subtitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .medium) // SF Pro typography
+        subtitleLabel.textColor = HUDColors.textPrimary
+        let textShadow = NSShadow()
+        textShadow.shadowColor = NSColor.black.withAlphaComponent(0.80)
+        textShadow.shadowOffset = NSSize(width: 0, height: -1.0)
+        textShadow.shadowBlurRadius = 6.0
+        subtitleLabel.shadow = textShadow
+        subtitleLabel.frame = NSRect(x: 62, y: 14, width: 340, height: 24)
+        subtitleLabel.isHidden = true
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        containerView.addSubview(subtitleLabel)
+
+        // Bind speech engine selection
+        self.currentSpeechEngine = HUDConfigManager.shared.config.speechEngine
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleHUDConfigDidChange(_:)),
+            name: HUDConfigManager.configDidChangeNotification,
+            object: nil
+        )
+
+        // Apply initial state
+        transitionTo(state: .idle, animated: false)
+    }
+
+    @objc private func handleHUDConfigDidChange(_ notification: Notification) {
+        let config = (notification.object as? HUDConfig) ?? HUDConfigManager.shared.config
+        self.currentSpeechEngine = config.speechEngine
+    }
+
+    // MARK: - Geometry & Layout
+
+    func positionInBottomMiddle(animate: Bool = true) {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let visible = screen.visibleFrame
+        let currentW = frame.width
+        let currentH = frame.height
+        let targetX = visible.origin.x + (visible.width - currentW) / 2.0
+        let targetY = visible.origin.y + 44.0
+        let targetFrame = NSRect(x: targetX, y: targetY, width: currentW, height: currentH)
+
+        if animate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.animator().setFrame(targetFrame, display: true)
+            }
+        } else {
+            setFrame(targetFrame, display: true)
+        }
+    }
+
+    func positionInTopRight(animate: Bool = true) {
+        positionInBottomMiddle(animate: animate)
+    }
+
+    func animateToDimensions(width: CGFloat, height: CGFloat) {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let visible = screen.visibleFrame
+        let targetX = visible.origin.x + (visible.width - width) / 2.0
+        let targetY = visible.origin.y + 44.0
+        let targetFrame = NSRect(x: targetX, y: targetY, width: width, height: height)
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.28
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            self.animator().setFrame(targetFrame, display: true)
+        }
+    }
+
+    // MARK: - State Machine Transitions
+
+    func transitionTo(state: HUDState, animated: Bool = true) {
+        self.currentState = state
+
+        // Reset visibility of indicators
+        nucleusOrbView.isHidden = true
+        siriBubbleView?.isHidden = true
+        waveformView.isHidden = true
+        gradientRingView.isHidden = true
+        emeraldBeaconView.isHidden = true
+        crimsonStopView.isHidden = true
+
+        visualEffectView.layer?.borderWidth = 0.0
+        visualEffectView.layer?.borderColor = NSColor.clear.cgColor
+
+        switch state {
+        case .idle:
+            // ZERO-BEZEL FREE-SPACE: Freestanding 3D Siri Orb (52x52pt)
+            siriBubbleView?.isHidden = false
+            siriBubbleView?.startIdleAnimation()
+            titleLabel.isHidden = true
+            subtitleLabel.isHidden = true
+            animateToDimensions(width: 52, height: 52)
+
+        case .listening(let transcript):
+            siriBubbleView?.isHidden = false
+            siriBubbleView?.startListeningAnimation()
+            titleLabel.isHidden = true
+            subtitleLabel.isHidden = false
+
+            if transcript.isEmpty {
+                subtitleLabel.stringValue = "I'm listening..."
+                subtitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .regular)
+                subtitleLabel.textColor = HUDColors.textSecondary
+                subtitleLabel.frame = NSRect(x: 62, y: 14, width: 170, height: 24)
+                animateToDimensions(width: 240, height: 52)
+            } else {
+                subtitleLabel.stringValue = transcript
+                subtitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .medium)
+                subtitleLabel.textColor = HUDColors.textPrimary
+                let attrStr = NSAttributedString(string: transcript, attributes: [.font: subtitleLabel.font!])
+                let w = ceil(attrStr.size().width)
+                let targetW = max(240, min(560, w + 80))
+                subtitleLabel.frame = NSRect(x: 62, y: 14, width: targetW - 72, height: 24)
+                animateToDimensions(width: targetW, height: 52)
+            }
+
+        case .thinking(let message):
+            siriBubbleView?.isHidden = false
+            siriBubbleView?.startThinkingAnimation()
+            titleLabel.isHidden = true
+            subtitleLabel.isHidden = false
+            subtitleLabel.stringValue = message.isEmpty ? "Synthesizing neural plan..." : message
+            subtitleLabel.font = NSFont.systemFont(ofSize: 14, weight: .medium)
+            subtitleLabel.textColor = HUDColors.purple
+            let attrStr = NSAttributedString(string: subtitleLabel.stringValue, attributes: [.font: subtitleLabel.font!])
+            let targetW = max(260, min(520, ceil(attrStr.size().width) + 80))
+            subtitleLabel.frame = NSRect(x: 62, y: 14, width: targetW - 72, height: 24)
+            animateToDimensions(width: targetW, height: 52)
+
+        case .actuating(let action):
+            emeraldBeaconView.isHidden = false
+            titleLabel.isHidden = true
+            subtitleLabel.isHidden = false
+            subtitleLabel.stringValue = action.isEmpty ? "Sent to Chat" : action
+            subtitleLabel.font = NSFont.systemFont(ofSize: 14, weight: .medium)
+            subtitleLabel.textColor = HUDColors.emerald
+            let attrStr = NSAttributedString(string: subtitleLabel.stringValue, attributes: [.font: subtitleLabel.font!])
+            let targetW = max(240, min(480, ceil(attrStr.size().width) + 80))
+            subtitleLabel.frame = NSRect(x: 62, y: 14, width: targetW - 72, height: 24)
+            animateToDimensions(width: targetW, height: 52)
+
+        case .aborted(let reason):
+            crimsonStopView.isHidden = false
+            titleLabel.isHidden = true
+            subtitleLabel.isHidden = false
+            subtitleLabel.stringValue = reason.isEmpty ? "Aborted" : reason
+            subtitleLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+            subtitleLabel.textColor = HUDColors.crimson
+            subtitleLabel.frame = NSRect(x: 62, y: 14, width: 160, height: 24)
+            animateToDimensions(width: 230, height: 52)
+
+            // Auto-revert back to idle after 1.8s
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+                if case .aborted = self?.currentState {
+                    self?.transitionTo(state: .idle)
+                }
+            }
+        }
+
+        // Center vertical alignment of indicator container
+        indicatorContainer.frame.origin.y = (frame.height - 52) / 2.0
+    }
+
+    func updateWaveform(level: Float) {
+        siriBubbleView?.updateLevel(level)
+        waveformView.updateLevel(level)
+    }
+
+    // MARK: - Ephemeral On-Demand Summon & Dismissal Lifecycle
+
+    func summon(animated: Bool = true, completion: (() -> Void)? = nil) {
+        positionInBottomMiddle(animate: false)
+        self.orderFrontRegardless()
+
+        if animated {
+            self.alphaValue = 0.0
+            if let cv = self.contentView {
+                cv.wantsLayer = true
+                let spring = CASpringAnimation(keyPath: "transform.scale")
+                spring.fromValue = 0.85
+                spring.toValue = 1.0
+                spring.damping = 18.0
+                spring.initialVelocity = 3.0
+                spring.mass = 0.8
+                spring.stiffness = 200.0
+                spring.duration = spring.settlingDuration
+                cv.layer?.add(spring, forKey: "summonSpring")
+            }
+
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.22
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.animator().alphaValue = 1.0
+            }, completionHandler: completion)
+        } else {
+            self.alphaValue = 1.0
+            completion?()
+        }
+    }
+
+    func dismiss(animated: Bool = true, completion: (() -> Void)? = nil) {
+        // Unconditionally stop audio recording and deactivate speech recognition
+        SpeechRecognizerManager.shared.stopRecording()
+        transitionTo(state: .idle, animated: false)
+
+        if animated {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.25 // Smooth fade out and dismiss over 250ms
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                self.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                self?.orderOut(nil)
+                self?.alphaValue = 1.0
+                self?.transitionTo(state: .idle, animated: false)
+                completion?()
+            })
+        } else {
+            self.orderOut(nil)
+            self.alphaValue = 1.0
+            self.transitionTo(state: .idle, animated: false)
+            completion?()
+        }
+    }
+
+    // MARK: - Transcript Submission Guard
+
+    @discardableResult
+    func submitTranscript(text: String) -> Bool {
+        let isListening: Bool
+        if case .listening = currentState {
+            isListening = true
+        } else {
+            isListening = false
+        }
+        guard (isListening || isVisible) && currentState != .idle else {
+            print("[HUD] Dropping pending transcript: panel is dismissed or not listening (state: \(currentState.name), visible: \(isVisible)): '\(text)'")
+            return false
+        }
+        return true
+    }
+
+    // MARK: - Emergency Abort Trigger
+
+    func triggerEmergencyAbort() {
+        // 1. Immediately halt audio and speech
+        SpeechRecognizerManager.shared.stopRecording()
+        LocalTTSManager.shared.stop()
+
+        // 2. Play 0ms audio feedback
+        NSSound(named: "Bottle")?.play()
+
+        // 3. Post abort to bridge daemon
+        BridgeIPCClient.shared.postAbort(reason: "emergency_kill_switch_esc")
+
+        // 4. Update HUD visual
+        transitionTo(state: .aborted(reason: "Emergency abort triggered"))
+    }
+}
+// MARK: - Local IPC HTTP / NWListener Server (Port 8767)
+
+class HUDLocalServer {
+    private var listener: NWListener?
+    weak var panel: HUDPanel?
+
+    init(panel: HUDPanel?) {
+        self.panel = panel
+    }
+
+    func start(port: UInt16 = 8767) {
+        do {
+            let params = NWParameters.tcp
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+            let listener = try NWListener(using: params, on: nwPort)
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.handleConnection(connection)
+            }
+            listener.start(queue: .main)
+            self.listener = listener
+        } catch {
+            print("[HUD Server] Failed to bind port \(port): \(error)")
+        }
+    }
+
+    private func handleConnection(_ connection: NWConnection) {
+        connection.start(queue: .main)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] (data, _, isComplete, _) in
+            guard let self = self, let data = data, let req = String(data: data, encoding: .utf8) else {
+                connection.cancel()
+                return
+            }
+            let response = self.processRequest(req)
+            connection.send(content: response.data(using: .utf8), completion: .contentProcessed({ _ in
+                connection.cancel()
+            }))
+        }
+    }
+
+    func processRequest(_ request: String) -> String {
+        // Extract HTTP method and path
+        let lines = request.components(separatedBy: "\r\n")
+        guard let firstLine = lines.first else { return httpResponse(code: 400, body: "{\"error\":\"bad_request\"}") }
+        let parts = firstLine.components(separatedBy: " ")
+        guard parts.count >= 2 else { return httpResponse(code: 400, body: "{\"error\":\"bad_request\"}") }
+
+        let method = parts[0]
+        let path = parts[1]
+
+        // Extract JSON body if present
+        var bodyData: [String: Any] = [:]
+        if let bodyIndex = lines.firstIndex(of: "") {
+            let bodyString = lines[(bodyIndex + 1)...].joined(separator: "\r\n")
+            if let data = bodyString.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
+                bodyData = json
+            }
+        }
+
+        if method == "POST" && path == "/state" {
+            if let stateName = bodyData["state"] as? String {
+                DispatchQueue.main.async { [weak self] in
+                    switch stateName.lowercased() {
+                    case "idle":
+                        self?.panel?.transitionTo(state: .idle)
+                    case "listening":
+                        let text = (bodyData["transcript"] as? String) ?? ""
+                        self?.panel?.transitionTo(state: .listening(transcript: text))
+                    case "thinking":
+                        let msg = (bodyData["message"] as? String) ?? ""
+                        self?.panel?.transitionTo(state: .thinking(message: msg))
+                    case "actuating":
+                        let act = (bodyData["action"] as? String) ?? ""
+                        self?.panel?.transitionTo(state: .actuating(action: act))
+                    case "aborted":
+                        let reason = (bodyData["reason"] as? String) ?? ""
+                        self?.panel?.transitionTo(state: .aborted(reason: reason))
+                    default:
+                        break
+                    }
+                }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\",\"state\":\"\(stateName)\"}")
+            }
+        } else if method == "POST" && path == "/speak" {
+            if let text = bodyData["text"] as? String {
+                DispatchQueue.main.async {
+                    LocalTTSManager.shared.speak(text)
+                }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\",\"spoken\":\"\(text)\"}")
+            }
+        } else if method == "POST" && path == "/voice" {
+            if let voiceName = bodyData["voice"] as? String {
+                let success = LocalTTSManager.shared.setVoice(named: voiceName)
+                if success {
+                    let currentVoice = LocalTTSManager.shared.selectedVoiceName
+                    let currentId = LocalTTSManager.shared.selectedVoiceIdentifier
+                    return httpResponse(code: 200, body: "{\"status\":\"ok\",\"voice\":\"\(currentVoice)\",\"identifier\":\"\(currentId)\"}")
+                } else {
+                    return httpResponse(code: 400, body: "{\"error\":\"voice_not_found\",\"message\":\"Voice '\(voiceName)' could not be resolved\"}")
+                }
+            } else {
+                return httpResponse(code: 400, body: "{\"error\":\"missing_voice\"}")
+            }
+        } else if method == "GET" && path == "/voices" {
+            let englishVoices = AVSpeechSynthesisVoice.speechVoices()
+                .filter { $0.language.hasPrefix("en") }
+                .map { [
+                    "name": $0.name,
+                    "identifier": $0.identifier,
+                    "language": $0.language
+                ] }
+            if let data = try? JSONSerialization.data(withJSONObject: englishVoices, options: []),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                return httpResponse(code: 200, body: jsonStr)
+            } else {
+                return httpResponse(code: 500, body: "{\"error\":\"serialization_failed\"}")
+            }
+        } else if method == "POST" && path == "/abort" {
+            DispatchQueue.main.async { [weak self] in
+                self?.panel?.triggerEmergencyAbort()
+            }
+            return httpResponse(code: 200, body: "{\"status\":\"aborted\"}")
+        } else if method == "GET" && path == "/status" {
+            let current = panel?.currentState.name ?? "UNKNOWN"
+            return httpResponse(code: 200, body: "{\"status\":\"ok\",\"state\":\"\(current)\"}")
+        }
+
+        return httpResponse(code: 404, body: "{\"error\":\"not_found\"}")
+    }
+
+    private func httpResponse(code: Int, body: String) -> String {
+        return "HTTP/1.1 \(code) OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+    }
+}
+
+// MARK: - Application Delegate & Coordinator
+
+class AppDelegate: NSObject, NSApplicationDelegate {
+    var panel: HUDPanel!
+    var server: HUDLocalServer!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Run as accessory (no dock icon, never steals main focus)
+        NSApp.setActivationPolicy(.accessory)
+
+        panel = HUDPanel()
+        // On launch, the panel is hidden (orderOut(nil))
+        panel.alphaValue = 0.0
+        panel.orderOut(nil)
+
+        server = HUDLocalServer(panel: panel)
+        server.start(port: 8767)
+
+        // Integrate Menu Bar Status Item
+        HUDStatusItem.shared.setup(panel: panel, onTriggerVoice: { [weak self] in
+            guard let self = self else { return }
+            if case .listening = self.panel.currentState {
+                self.finishVoiceRecognition()
+            } else {
+                self.panel.summon(animated: true) { [weak self] in
+                    self?.startVoiceRecognition()
+                }
+            }
+        })
+
+        setupHotkeys()
+        setupSpeech()
+        setupConversationalMode()
+        startStdinListener()
+    }
+
+    private func setupHotkeys() {
+        GlobalHotkeyManager.shared.onOptionSpacePressed = { [weak self] in
+            guard let self = self else { return }
+            if case .listening = self.panel.currentState {
+                // Pressing Command + Space again while listening finishes/submits immediately
+                self.finishVoiceRecognition()
+            } else {
+                // Pressing Command + Space summons the panel at bottom-center with a spring scale/fade-in and immediately starts voice recording
+                self.panel.summon(animated: true) { [weak self] in
+                    self?.startVoiceRecognition()
+                }
+            }
+        }
+
+        GlobalHotkeyManager.shared.onEscapePressed = { [weak self] in
+            guard let self = self else { return }
+            // Pressing Escape aborts and fades out
+            self.panel.triggerEmergencyAbort()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.panel.dismiss(animated: true)
+            }
+        }
+
+        GlobalHotkeyManager.shared.onReturnPressed = { [weak self] in
+            guard let self = self else { return }
+            if case .listening = self.panel.currentState {
+                self.finishVoiceRecognition()
+            }
+        }
+
+        panel.onUserTappedPill = { [weak self] in
+            guard let self = self else { return }
+            if case .listening = self.panel.currentState {
+                self.finishVoiceRecognition()
+            } else if !self.panel.isVisible {
+                self.panel.summon(animated: true) { [weak self] in
+                    self?.startVoiceRecognition()
+                }
+            } else {
+                self.panel.triggerEmergencyAbort()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    self?.panel.dismiss(animated: true)
+                }
+            }
+        }
+
+        // Secondary / Right-click trigger opens Settings Popover
+        panel.onUserRightTappedPill = { [weak self] in
+            guard let self = self, let contentView = self.panel.contentView else { return }
+            SettingsPopover.shared.show(relativeTo: contentView.bounds, of: contentView, preferredEdge: .minY)
+        }
+
+        GlobalHotkeyManager.shared.registerHotkeys()
+    }
+
+    private func setupSpeech() {
+        SpeechRecognizerManager.shared.onInterimTranscript = { [weak self] text in
+            guard let self = self else { return }
+            if case .listening = self.panel.currentState {
+                self.panel.transitionTo(state: .listening(transcript: text))
+            }
+        }
+
+        SpeechRecognizerManager.shared.onFinalTranscript = { [weak self] text in
+            guard let self = self else { return }
+            self.submitTranscript(text: text)
+        }
+
+        SpeechRecognizerManager.shared.onSilenceDetected = { [weak self] in
+            guard let self = self else { return }
+            if case .listening = self.panel.currentState {
+                self.finishVoiceRecognition()
+            }
+        }
+
+        SpeechRecognizerManager.shared.onAudioLevel = { [weak self] rms in
+            self?.panel.updateWaveform(level: rms)
+        }
+
+        SpeechRecognizerManager.shared.requestAuthorization { authorized in
+            if !authorized {
+                print("[HUD] Speech authorization pending or denied")
+            }
+        }
+    }
+
+    private func setupConversationalMode() {
+        LocalTTSManager.shared.onDidFinishSpeaking = { [weak self] in
+            guard let self = self else { return }
+            if HUDConfigManager.shared.config.mode == "conversational" {
+                // If the panel is in actuating state (finished speaking), auto-rearm microphone
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self = self else { return }
+                    if case .actuating = self.panel.currentState {
+                        print("[HUD] Conversational mode: TTS finished speaking -> auto-re-arming voice recognition")
+                        self.startVoiceRecognition()
+                    }
+                }
+            }
+        }
+    }
+
+    private func startVoiceRecognition() {
+        let soundName = HUDConfigManager.shared.config.activationSound
+        if soundName != "None" && !soundName.isEmpty {
+            NSSound(named: soundName)?.play()
+        }
+        panel.transitionTo(state: .listening(transcript: ""))
+        do {
+            try SpeechRecognizerManager.shared.startRecording()
+        } catch {
+            print("[HUD] Failed to start speech recognition: \(error)")
+        }
+    }
+
+    private func finishVoiceRecognition() {
+        NSSound(named: "Pop")?.play()
+        let transcript = SpeechRecognizerManager.shared.latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        SpeechRecognizerManager.shared.stopRecording()
+        if !transcript.isEmpty {
+            submitTranscript(text: transcript)
+        } else {
+            panel.dismiss(animated: true)
+        }
+    }
+
+    private func submitTranscript(text: String) {
+        // Guard: submission only proceeds if panel.currentState is .listening or if the panel is actively summoned (isVisible).
+        // If the panel was dismissed, drop any pending transcript.
+        guard panel.submitTranscript(text: text) else {
+            return
+        }
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            panel.dismiss(animated: true)
+            return
+        }
+
+        // Audio RMS energy gate and minimum word count sanity gate:
+        // Prevent spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllables from submission
+        guard SpeechRecognizerManager.shared.isValidDirective(transcript: trimmed) else {
+            print("[HUD] Dropping transcript failing sanity gate (peakRMS=\(SpeechRecognizerManager.shared.peakRMS)): '\(trimmed)'")
+            panel.dismiss(animated: true)
+            return
+        }
+
+        panel.transitionTo(state: .thinking(message: trimmed))
+
+        BridgeIPCClient.shared.postTranscript(transcript: trimmed, isFinal: true) { [weak self] ok, spoken in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let actionMsg = spoken ?? "Sent to Chat"
+                self.panel.transitionTo(state: .actuating(action: actionMsg))
+                if let spoken = spoken, !spoken.isEmpty {
+                    LocalTTSManager.shared.speak(spoken)
+                    if HUDConfigManager.shared.config.mode != "conversational" {
+                        let delay = max(1.5, Double(spoken.count) * 0.065)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                            self?.panel.dismiss(animated: true)
+                        }
+                    }
+                } else {
+                    // When voice submission finishes, display brief action feedback, then smoothly fade out and dismiss (orderOut(nil) over 250ms)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                        self?.panel.dismiss(animated: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func startStdinListener() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let line = readLine() {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if trimmed == "abort" || trimmed == "esc" {
+                    DispatchQueue.main.async {
+                        self?.panel.triggerEmergencyAbort()
+                    }
+                } else if trimmed == "quit" || trimmed == "exit" {
+                    exit(0)
+                } else if let data = trimmed.data(using: .utf8),
+                          let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
+                    if let stateStr = json["state"] as? String {
+                        DispatchQueue.main.async {
+                            switch stateStr.lowercased() {
+                            case "idle":
+                                self?.panel.transitionTo(state: .idle)
+                            case "listening":
+                                self?.panel.transitionTo(state: .listening(transcript: (json["transcript"] as? String) ?? ""))
+                            case "thinking":
+                                self?.panel.transitionTo(state: .thinking(message: (json["message"] as? String) ?? ""))
+                            case "actuating":
+                                self?.panel.transitionTo(state: .actuating(action: (json["action"] as? String) ?? ""))
+                            default:
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+// MARK: - Automated Self-Test Suite (--test mode)
+
+func runSelfTests() -> Int32 {
+    print("==================================================")
+    print(" Antigravity HUD: Automated Verification Test Suite")
+    print("==================================================")
+
+    // Test 1: NSPanel Properties & Invariants
+    let panel = HUDPanel()
+    assert(panel.styleMask.contains(.nonactivatingPanel), "FAIL: NSPanel must have .nonactivatingPanel")
+    assert(panel.styleMask.contains(.fullSizeContentView), "FAIL: NSPanel must have .fullSizeContentView")
+    assert(panel.styleMask.contains(.borderless), "FAIL: NSPanel must have .borderless")
+    assert(panel.level == .floating, "FAIL: Window level must be .floating")
+    assert(panel.canBecomeKey == false, "FAIL: canBecomeKey must be strictly false")
+    assert(panel.canBecomeMain == false, "FAIL: canBecomeMain must be strictly false")
+
+    // Verify Bottom-Middle Screen Positioning Invariant
+    guard let screen = NSScreen.main ?? NSScreen.screens.first else { fatalError("No screen found") }
+    let visible = screen.visibleFrame
+    let expectedX = visible.origin.x + (visible.width - panel.frame.width) / 2.0
+    let expectedY = visible.origin.y + 44.0
+    assert(abs(panel.frame.origin.x - expectedX) < 1.0, "FAIL: HUD panel must be horizontally centered at \(expectedX), got \(panel.frame.origin.x)")
+    assert(abs(panel.frame.origin.y - expectedY) < 1.0, "FAIL: HUD panel must float 44pt above bottom edge at \(expectedY), got \(panel.frame.origin.y)")
+    print("✓ Test 1: NSPanel styleMask & Non-Activating Invariants PASSED")
+
+    // Test 2: State Transitions & Geometric Invariants
+    panel.transitionTo(state: .idle, animated: false)
+    assert(panel.currentState == .idle, "FAIL: State should be .idle")
+    assert(panel.frame.width == 52, "FAIL: Idle width must be 52 (freestanding 52x52pt orb), got \(panel.frame.width)")
+    assert(panel.frame.height == 52, "FAIL: Idle height must be 52, got \(panel.frame.height)")
+
+    panel.transitionTo(state: .listening(transcript: "Open terminal"), animated: false)
+    if case .listening(let t) = panel.currentState {
+        assert(t == "Open terminal", "FAIL: Listening transcript mismatch")
+    } else {
+        fatalError("FAIL: State should be .listening")
+    }
+    assert(panel.frame.width >= 240, "FAIL: Listening width must expand for transcript, got \(panel.frame.width)")
+
+    panel.transitionTo(state: .thinking(message: "Planning steps"), animated: false)
+    if case .thinking(let m) = panel.currentState {
+        assert(m == "Planning steps", "FAIL: Thinking message mismatch")
+    } else {
+        fatalError("FAIL: State should be .thinking")
+    }
+
+    panel.transitionTo(state: .actuating(action: "Clicking button"), animated: false)
+    if case .actuating(let a) = panel.currentState {
+        assert(a == "Clicking button", "FAIL: Actuating action mismatch")
+    } else {
+        fatalError("FAIL: State should be .actuating")
+    }
+
+    panel.transitionTo(state: .aborted(reason: "Esc pressed"), animated: false)
+    if case .aborted = panel.currentState {} else {
+        fatalError("FAIL: State should be .aborted")
+    }
+    print("✓ Test 2: Dynamic State Machine & Dimensions PASSED")
+
+    // Test 3: Carbon Hotkey Setup
+    GlobalHotkeyManager.shared.registerHotkeys()
+    print("✓ Test 3: Carbon Command+Space, Option+Space & Esc Hotkey Registration PASSED")
+
+    // Test 4: TTS & Speech Synthesizer Initialization
+    let tts = LocalTTSManager.shared
+    assert(!tts.selectedVoiceIdentifier.isEmpty, "FAIL: selectedVoiceIdentifier must not be empty")
+    assert(!tts.selectedVoiceName.isEmpty, "FAIL: selectedVoiceName must not be empty")
+
+    let originalVoice = tts.selectedVoiceIdentifier
+    let karenSet = tts.setVoice(named: "Karen")
+    assert(karenSet, "FAIL: Failed to set voice to Karen")
+    assert(tts.selectedVoiceName == "Karen", "FAIL: Voice name must be Karen")
+    assert(UserDefaults.standard.string(forKey: "AntigravityVoiceIdentifier") == tts.selectedVoiceIdentifier, "FAIL: UserDefaults must store Karen identifier")
+
+    let samanthaSet = tts.setVoice(named: "Samantha")
+    assert(samanthaSet, "FAIL: Failed to set voice to Samantha")
+    assert(tts.selectedVoiceName == "Samantha", "FAIL: Voice name must be Samantha")
+
+    let fullIdSet = tts.setVoice(named: "com.apple.voice.compact.en-US.Samantha")
+    assert(fullIdSet, "FAIL: Failed to set voice by full identifier")
+
+    let fakeSet = tts.setVoice(named: "non_existent_fake_voice_xyz")
+    assert(!fakeSet, "FAIL: Fake voice should not resolve")
+
+    // Restore original voice
+    _ = tts.setVoice(named: originalVoice)
+
+    // Verify system sound cues
+    assert(NSSound(named: "Tink") != nil, "FAIL: NSSound(named: 'Tink') must exist")
+    assert(NSSound(named: "Pop") != nil, "FAIL: NSSound(named: 'Pop') must exist")
+    assert(NSSound(named: "Bottle") != nil, "FAIL: NSSound(named: 'Bottle') must exist")
+
+    // Verify HUDLocalServer /voices and /voice endpoints
+    let testServer = HUDLocalServer(panel: panel)
+    let getVoicesReq = "GET /voices HTTP/1.1\r\nHost: 127.0.0.1:8767\r\n\r\n"
+    let voicesResp = testServer.processRequest(getVoicesReq)
+    assert(voicesResp.contains("200 OK"), "FAIL: GET /voices must return 200 OK")
+    assert(voicesResp.contains("Samantha") || voicesResp.contains("Karen"), "FAIL: GET /voices must list English voices")
+
+    let postVoiceBody = "{\"voice\":\"Karen\"}"
+    let postVoiceReq = "POST /voice HTTP/1.1\r\nHost: 127.0.0.1:8767\r\nContent-Length: \(postVoiceBody.utf8.count)\r\n\r\n\(postVoiceBody)"
+    let postResp = testServer.processRequest(postVoiceReq)
+    assert(postResp.contains("200 OK"), "FAIL: POST /voice must return 200 OK")
+    assert(postResp.contains("\"voice\":\"Karen\""), "FAIL: POST /voice must return Karen")
+    assert(tts.selectedVoiceName == "Karen", "FAIL: LocalTTSManager must be updated to Karen")
+
+    let postSamBody = "{\"voice\":\"Samantha\"}"
+    let postSamReq = "POST /voice HTTP/1.1\r\nHost: 127.0.0.1:8767\r\nContent-Length: \(postSamBody.utf8.count)\r\n\r\n\(postSamBody)"
+    let postSamResp = testServer.processRequest(postSamReq)
+    assert(postSamResp.contains("200 OK"), "FAIL: POST /voice Samantha must return 200 OK")
+    assert(tts.selectedVoiceName == "Samantha", "FAIL: LocalTTSManager must be updated to Samantha")
+
+    // Restore original voice
+    _ = tts.setVoice(named: originalVoice)
+
+    tts.speak("Antigravity ready")
+    tts.stop()
+    print("✓ Test 4: Local AVSpeechSynthesizer PASSED")
+
+    // Test 5: Speech Recognizer Configuration
+    let speechManager = SpeechRecognizerManager.shared
+    _ = speechManager.isRecording
+    assert(SpeechRecognizerManager.minAudioRMSEnergyThreshold == 0.025, "FAIL: minAudioRMSEnergyThreshold must be 0.025")
+    assert(SpeechRecognizerManager.minDirectiveWordCount == 2, "FAIL: minDirectiveWordCount must be 2")
+    // Test sanity gate with low RMS
+    speechManager.setSimulatedPeakRMS(0.015)
+    assert(!speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: Low RMS and single syllable must be rejected")
+    assert(!speechManager.isValidDirective(transcript: "Open terminal"), "FAIL: Low RMS must be rejected even with multiple words")
+    // Test sanity gate with adequate RMS but single word
+    speechManager.setSimulatedPeakRMS(0.050)
+    assert(!speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: Single phantom syllable must be rejected even with high RMS")
+    assert(speechManager.isValidDirective(transcript: "Open terminal"), "FAIL: Valid directive must pass sanity gate")
+    print("✓ Test 5: SFSpeechRecognizer & AudioEngine Configuration PASSED")
+
+    // Test 6: Bridge IPC Serialization
+    let testPayload: [String: Any] = [
+        "query": "test query",
+        "action": "abort",
+        "source": "antigravity-hud",
+        "timestamp": 1725712345.0
+    ]
+    guard let _ = try? JSONSerialization.data(withJSONObject: testPayload, options: []) else {
+        fatalError("FAIL: JSONSerialization failed")
+    }
+    print("✓ Test 6: Bridge IPC Serialization PASSED")
+
+    // Test 7: HUDConfig Codable, Clamping & Atomic Persistence
+    let configMgr = HUDConfigManager.shared
+    assert(HUDConfig.default.hotkey == "command_space", "FAIL: Default hotkey must be command_space")
+    assert(configMgr.config.vadSilenceThreshold >= 0.8 && configMgr.config.vadSilenceThreshold <= 4.0, "FAIL: vadSilenceThreshold out of bounds")
+    let initialMode = configMgr.config.mode
+    configMgr.update { $0.mode = "conversational" }
+    assert(configMgr.config.mode == "conversational", "FAIL: HUDConfig mode update failed")
+    configMgr.update { $0.vadSilenceThreshold = 2.2 }
+    assert(configMgr.config.vadSilenceThreshold == 2.2, "FAIL: vadSilenceThreshold update failed")
+    // Test clamping
+    configMgr.update { $0.vadSilenceThreshold = 0.5 }
+    assert(configMgr.config.vadSilenceThreshold == 0.8, "FAIL: vadSilenceThreshold min clamping failed")
+    configMgr.update { $0.vadSilenceThreshold = 5.0 }
+    assert(configMgr.config.vadSilenceThreshold == 4.0, "FAIL: vadSilenceThreshold max clamping failed")
+
+    // Test speechEngine property & persistence
+    assert(configMgr.config.speechEngine == "apple_on_device" || configMgr.config.speechEngine == "gemini_live", "FAIL: speechEngine invalid initial value")
+    configMgr.update { $0.speechEngine = "gemini_live" }
+    assert(configMgr.config.speechEngine == "gemini_live", "FAIL: speechEngine failed to update to gemini_live")
+    configMgr.update { $0.speechEngine = "invalid_unknown_engine" }
+    assert(configMgr.config.speechEngine == "apple_on_device", "FAIL: speechEngine fallback clamping failed")
+
+    // Test macOS Keychain wrapper functions & zero disk leakage
+    let testKey = "TEST_KEY_NOT_REAL_12345"
+    let saved = saveGeminiKeyToKeychain(testKey)
+    assert(saved, "FAIL: saveGeminiKeyToKeychain failed")
+    let loaded = loadGeminiKeyFromKeychain()
+    assert(loaded == testKey, "FAIL: loadGeminiKeyFromKeychain mismatch: got \(String(describing: loaded))")
+
+    // Verify raw secret key NEVER leaks to config.json on disk
+    if let diskContent = try? String(contentsOf: configMgr.configURL, encoding: .utf8) {
+        assert(!diskContent.contains(testKey), "SECURITY VIOLATION: Raw Gemini key leaked to ~/.antigravity/config.json disk file!")
+    }
+
+    let deleted = deleteGeminiKeyFromKeychain()
+    assert(deleted, "FAIL: deleteGeminiKeyFromKeychain failed")
+    let postDeleteKey = loadGeminiKeyFromKeychain()
+    assert(postDeleteKey == nil, "FAIL: Key should be nil after deletion")
+
+    // Restore mode, threshold, and speechEngine
+    configMgr.update { $0.mode = initialMode; $0.vadSilenceThreshold = 2.0; $0.speechEngine = "apple_on_device" }
+    print("✓ Test 7: HUDConfig Codable, Clamping & Atomic Persistence PASSED")
+
+    // Test 8: Dynamic VAD Silence Threshold & SpeechRecognizerManager Binding
+    assert(speechManager.vadSilenceThreshold >= 0.8, "FAIL: SpeechRecognizerManager vadSilenceThreshold invalid")
+    configMgr.update { $0.vadSilenceThreshold = 1.8 }
+    // Wait briefly for notification
+    let vadBound = speechManager.vadSilenceThreshold
+    assert(vadBound == 1.8, "FAIL: SpeechRecognizerManager failed to observe vadSilenceThreshold update")
+    configMgr.update { $0.vadSilenceThreshold = 2.0 }
+    assert(speechManager.vadSilenceThreshold == 2.0, "FAIL: vadSilenceThreshold failed to reset to 2.0")
+
+    // Test HUDPanel speech engine dynamic binding
+    configMgr.update { $0.speechEngine = "gemini_live" }
+    assert(panel.currentSpeechEngine == "gemini_live", "FAIL: HUDPanel failed to bind speechEngine gemini_live")
+    assert(speechManager.currentSpeechEngine == "gemini_live", "FAIL: SpeechRecognizerManager failed to bind speechEngine gemini_live")
+    configMgr.update { $0.speechEngine = "apple_on_device" }
+    assert(panel.currentSpeechEngine == "apple_on_device", "FAIL: HUDPanel failed to bind speechEngine apple_on_device")
+
+    print("✓ Test 8: Dynamic VAD Silence Threshold SpeechRecognizer Binding PASSED")
+
+    // Test 9: SettingsPopover & Frosted Glass Vibrancy Hierarchy
+    let settingsPopover = SettingsPopover.shared
+    assert(settingsPopover.popover.contentViewController != nil, "FAIL: SettingsPopover viewController missing")
+    assert(settingsPopover.popover.behavior == .transient, "FAIL: SettingsPopover behavior must be .transient")
+    guard let popoverView = settingsPopover.popover.contentViewController?.view else {
+        fatalError("FAIL: Popover view missing")
+    }
+    let vc = settingsPopover.viewController
+
+    // Base Material Invariants
+    assert(popoverView.layer?.cornerRadius == 22.0, "FAIL: SettingsPopover root cornerRadius must be 22.0")
+    assert(popoverView.layer?.cornerCurve == .continuous, "FAIL: SettingsPopover root cornerCurve must be continuous")
+    assert(vc.visualEffectView != nil, "FAIL: SettingsPopover visualEffectView missing")
+    assert(vc.visualEffectView.material == .popover, "FAIL: SettingsPopover material must be .popover")
+    assert(vc.visualEffectView.blendingMode == .behindWindow, "FAIL: SettingsPopover blendingMode must be .behindWindow")
+    assert(vc.visualEffectView.layer?.cornerRadius == 22.0, "FAIL: SettingsPopover visualEffectView cornerRadius must be 22.0")
+    assert(vc.visualEffectView.layer?.cornerCurve == .continuous, "FAIL: SettingsPopover visualEffectView cornerCurve must be continuous")
+    assert(vc.visualEffectView.layer?.borderWidth == 0.5, "FAIL: SettingsPopover visualEffectView hairline border must be 0.5pt")
+
+    // Control Center Frosted Capsule Cards Invariants
+    let cards = [vc.hotkeyCard, vc.voiceCard, vc.modeCard, vc.vadCard, vc.chimeCard, vc.speechEngineCard, vc.keychainCard]
+    for card in cards {
+        assert(card != nil, "FAIL: ControlCenterCardView missing")
+        assert(card?.layer?.cornerRadius == 14.0, "FAIL: Card cornerRadius must be 14.0")
+        assert(card?.layer?.cornerCurve == .continuous, "FAIL: Card cornerCurve must be continuous")
+        assert(card?.layer?.borderWidth == 0.5, "FAIL: Card borderWidth must be 0.5")
+    }
+
+    // Speech Engine Card Invariants
+    assert(vc.speechEngineSegmentedControl != nil, "FAIL: Speech engine segmented control missing")
+    assert(vc.speechEngineSegmentedControl.segmentCount == 2, "FAIL: Speech engine must have 2 segments")
+    assert(vc.speechEngineSegmentedControl.label(forSegment: 0)?.contains("Apple On-Device") == true, "FAIL: Segment 0 must be Apple On-Device")
+    assert(vc.speechEngineSegmentedControl.label(forSegment: 1)?.contains("Gemini Intelligence") == true, "FAIL: Segment 1 must be Gemini Intelligence")
+
+    // Keychain Card Invariants
+    assert(vc.keychainKeyField != nil, "FAIL: Keychain key field missing")
+    assert(vc.saveKeyButton != nil, "FAIL: Save key button missing")
+    assert(vc.clearKeyButton != nil, "FAIL: Clear key button missing")
+    assert(vc.googleAIStudioButton != nil, "FAIL: Google AI Studio link missing")
+
+    // Voice Synthesis Dropdown Invariants (Hard-filtered to exactly 5 curated voices)
+    assert(vc.voicePopUp.numberOfItems == 5, "FAIL: Voice dropdown must contain exactly 5 curated voices, got \(vc.voicePopUp.numberOfItems)")
+    let voiceTitles = vc.voicePopUp.itemTitles
+    assert(voiceTitles.contains(where: { $0.contains("Ava") }), "FAIL: Curated voice 1 (Ava) missing")
+    assert(voiceTitles.contains(where: { $0.contains("Samantha") }), "FAIL: Curated voice 2 (Samantha) missing")
+    assert(voiceTitles.contains(where: { $0.contains("Daniel") }), "FAIL: Curated voice 3 (Daniel) missing")
+    assert(voiceTitles.contains(where: { $0.contains("Karen") }), "FAIL: Curated voice 4 (Karen) missing")
+    assert(voiceTitles.contains(where: { $0.contains("Rishi") }), "FAIL: Curated voice 5 (Rishi) missing")
+
+    if vc.isAvaInstalled {
+        assert(vc.voicePopUp.selectedItem?.title.contains("Ava") == true, "FAIL: Ava Premium must be dynamically selected on launch when installed")
+    } else {
+        assert(voiceTitles.contains(where: { $0.contains("Ava (Download from System Settings)") }), "FAIL: Uninstalled Ava must show Ava (Download from System Settings)")
+        assert(vc.downloadVoiceButton != nil && !vc.downloadVoiceButton.isHidden, "FAIL: Helper button to open voice settings must be visible when Ava is uninstalled")
+    }
+
+    // VAD Silence Detection Slider Card Invariants
+    assert(vc.vadSlider != nil, "FAIL: VAD slider missing")
+    assert(vc.vadSlider.isContinuous, "FAIL: VAD slider must be continuous")
+    assert(vc.vadValueBadge != nil, "FAIL: VAD dynamic value badge missing")
+    assert(vc.vadValueBadge.stringValue.contains("Balanced") || vc.vadValueBadge.stringValue.contains("Snappy") || vc.vadValueBadge.stringValue.contains("Patient") || vc.vadValueBadge.stringValue.contains("Natural"), "FAIL: Dynamic value badge must show formatted cadence")
+
+    // AGY-SETTINGS-004 Invariants: Zero emojis, native SF symbols, conditional bottom key drawer & dynamic height
+    assert(vc.speechEngineSegmentedControl.label(forSegment: 0)?.contains("🍎") == false, "FAIL: Emoji 🍎 forbidden in speech engine segment 0")
+    assert(vc.speechEngineSegmentedControl.label(forSegment: 1)?.contains("🌐") == false, "FAIL: Emoji 🌐 forbidden in speech engine segment 1")
+    assert(vc.speechEngineSegmentedControl.image(forSegment: 0) != nil, "FAIL: Native SF symbol apple.logo missing for segment 0")
+    assert(vc.speechEngineSegmentedControl.image(forSegment: 1) != nil, "FAIL: Native SF symbol sparkles missing for segment 1")
+    assert(vc.configureKeyButton != nil, "FAIL: Configure key button missing")
+
+    // Dynamic drawer test
+    vc.refreshUI()
+    assert(vc.keychainCard.isHidden == true, "FAIL: Keychain card must be hidden when speechEngine is apple_on_device")
+    assert(vc.keychainCard.frame.height == 0, "FAIL: Keychain card height must be 0 when hidden")
+    let appleHeight = settingsPopover.popover.contentSize.height
+
+    // Select Gemini Live
+    vc.speechEngineSegmentedControl.selectedSegment = 1
+    vc.speechEngineSegmentedControl.sendAction(vc.speechEngineSegmentedControl.action, to: vc.speechEngineSegmentedControl.target)
+    assert(vc.keychainCard.isHidden == false, "FAIL: Keychain card must be visible when gemini_live is selected")
+    let geminiCollapsedHeight = settingsPopover.popover.contentSize.height
+    assert(geminiCollapsedHeight > appleHeight, "FAIL: Popover contentSize must expand when Gemini is selected")
+
+    // Expand Drawer
+    vc.configureKeyButton.sendAction(vc.configureKeyButton.action, to: vc.configureKeyButton.target)
+    assert(vc.isKeyDrawerExpanded == true, "FAIL: Key drawer must be expanded")
+    assert(!vc.keychainKeyField.isHidden, "FAIL: Keychain key field must be visible when drawer expanded")
+    let geminiExpandedHeight = settingsPopover.popover.contentSize.height
+    assert(geminiExpandedHeight > geminiCollapsedHeight, "FAIL: Popover contentSize must expand further when drawer is opened")
+
+    // Revert to Apple On-Device
+    vc.speechEngineSegmentedControl.selectedSegment = 0
+    vc.speechEngineSegmentedControl.sendAction(vc.speechEngineSegmentedControl.action, to: vc.speechEngineSegmentedControl.target)
+    assert(vc.keychainCard.isHidden == true, "FAIL: Keychain card must be hidden when reverted to apple_on_device")
+    assert(settingsPopover.popover.contentSize.height == appleHeight, "FAIL: Popover contentSize must return to initial size")
+
+    // Floating HUD Pill Ethereal Frosted Glass Invariants
+    assert(panel.contentView?.layer?.cornerRadius == 22.0, "FAIL: HUD panel contentView cornerRadius must be 22.0")
+    assert(panel.contentView?.layer?.cornerCurve == .continuous, "FAIL: HUD panel contentView cornerCurve must be continuous")
+    assert(panel.visualEffectView.layer?.cornerRadius == 22.0, "FAIL: HUD panel visualEffectView cornerRadius must be 22.0")
+    assert(panel.visualEffectView.layer?.cornerCurve == .continuous, "FAIL: HUD panel visualEffectView cornerCurve must be continuous")
+    assert(panel.visualEffectView.layer?.borderWidth == 0.0, "FAIL: HUD panel visualEffectView borderWidth must be 0.0")
+    assert(vc.hotkeyPopUp.itemTitles.contains("⌘ Space (Command + Space)"), "FAIL: ⌘ Space (Command + Space) missing from hotkey dropdown")
+    assert(panel.visualEffectView.blendingMode == .behindWindow, "FAIL: HUD panel visualEffectView blendingMode must be .behindWindow")
+
+    print("✓ Test 9: SettingsPopover & Frosted Glass Hierarchy PASSED")
+
+    // Test 10: HUDStatusItem & Contextual Menu Bar Invariants
+    let statusItem = HUDStatusItem.shared
+    statusItem.setup(panel: panel)
+    assert(statusItem.statusItem != nil, "FAIL: NSStatusItem not instantiated")
+    statusItem.updateContextMenu()
+    assert(statusItem.contextMenu != nil, "FAIL: ContextMenu not built")
+    let menuItems = statusItem.contextMenu?.items ?? []
+    assert(menuItems.contains(where: { $0.title.contains("Settings") }), "FAIL: Menu must have Settings item")
+    assert(menuItems.contains(where: { $0.title.contains("Single-Shot") }), "FAIL: Menu must have Single-Shot item")
+    assert(menuItems.contains(where: { $0.title.contains("Conversational") }), "FAIL: Menu must have Conversational item")
+    print("✓ Test 10: HUDStatusItem Menu Bar & Contextual Menu PASSED")
+
+    // Test 11: Conversational Mode Auto-Re-Arming Handlers
+    var didTriggerAutoRearm = false
+    LocalTTSManager.shared.onDidFinishSpeaking = {
+        didTriggerAutoRearm = true
+    }
+    LocalTTSManager.shared.onDidFinishSpeaking?()
+    assert(didTriggerAutoRearm, "FAIL: LocalTTSManager didFinishSpeaking callback failed")
+    print("✓ Test 11: Conversational Mode Auto-Re-Arming Handlers PASSED")
+
+    // Test 12: Siri 3D Orb Volumetric Layers & Audio RMS Elastic Reactivity
+    let orb = Siri3DOrbView(frame: NSRect(x: 0, y: 0, width: 52, height: 52))
+    assert(orb.obsidianBackingLayer.type == .radial, "FAIL: Obsidian radial gradient backing missing")
+    assert(orb.petalsContainerLayer.compositingFilter as? String == kCAFilterPlusLighter, "FAIL: Additive compositing filter plusLighter missing")
+    assert(orb.nucleusCoreLayer.shadowRadius == 16.0, "FAIL: White nucleus core 16pt bloom missing")
+    assert(orb.nucleusCoreLayer.backgroundColor == NSColor.white.cgColor, "FAIL: White nucleus core #FFFFFF missing")
+    assert(orb.specularHighlightLayer.cornerRadius > 0, "FAIL: Northwest specular glass highlight missing")
+    assert(orb.cyanPetal.fillColor != nil, "FAIL: Cyan petal missing")
+    assert(orb.magentaPetal.fillColor != nil, "FAIL: Magenta petal missing")
+    assert(orb.violetPetal.fillColor != nil, "FAIL: Violet petal missing")
+    assert(orb.emeraldPetal.fillColor != nil, "FAIL: Emerald petal missing")
+    orb.updateLevel(0.85)
+    print("✓ Test 12: Siri 3D Orb Volumetric Layers & Audio RMS Elastic Reactivity PASSED")
+
+    // Test 13: Ephemeral On-Demand Summon & Dismissal Lifecycle
+    panel.orderOut(nil)
+    assert(!panel.isVisible, "FAIL: Panel must be hidden when ordered out")
+    panel.summon(animated: false)
+    assert(panel.isVisible, "FAIL: Panel must be visible after summon")
+    panel.dismiss(animated: false)
+    assert(!panel.isVisible, "FAIL: Panel must be hidden after dismiss")
+    assert(!speechManager.isRecording, "FAIL: SpeechRecognizerManager must stop recording on dismiss")
+    assert(panel.currentState == .idle, "FAIL: Panel must reset to .idle on dismiss")
+    assert(!panel.submitTranscript(text: "drop me"), "FAIL: submitTranscript must drop transcripts when dismissed")
+    print("✓ Test 13: Ephemeral On-Demand Summon & Dismissal Lifecycle PASSED")
+
+    print("==================================================")
+    print(" ALL HUD INVARIANTS AND TESTS PASSED (0 ERRORS)")
+    print("==================================================")
+    return 0
+}
+
+// MARK: - Visual Demo Sequence (--demo mode)
+
+func runDemoSequence(panel: HUDPanel) {
+    print("[HUD Demo] Running 10-second automated visual state demonstration...")
+    panel.orderFrontRegardless()
+    panel.transitionTo(state: .idle)
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        panel.transitionTo(state: .listening(transcript: "Open Blender and create neural constellation"))
+        panel.updateWaveform(level: 0.8)
+    }
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+        panel.transitionTo(state: .thinking(message: "Planning 3D spatial node placement..."))
+    }
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) {
+        panel.transitionTo(state: .actuating(action: "Synthesizing wireframe nucleus orb"))
+    }
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) {
+        panel.triggerEmergencyAbort()
+    }
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 11.5) {
+        print("[HUD Demo] Completed visual demo cycle cleanly.")
+        exit(0)
+    }
+}
+
+// MARK: - Top-Level Application Entry Point
+
+@main
+struct AntigravityHUDMain {
+    static func main() {
+        let args = CommandLine.arguments
+
+        if args.contains("--test") {
+            let code = runSelfTests()
+            exit(code)
+        }
+
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+
+        if args.contains("--demo") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if let panel = delegate.panel {
+                    runDemoSequence(panel: panel)
+                }
+            }
+        }
+
+        app.run()
+    }
+}

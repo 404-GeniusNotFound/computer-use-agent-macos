@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Antigravity-OS Sensorimotor Canvas - 5-Year-Old Kid Drawing Test</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    header {
+      background: #1e293b;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #334155;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+      z-index: 10;
+    }
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo-badge {
+      background: linear-gradient(135deg, #6366f1, #a855f7);
+      color: white;
+      font-weight: 800;
+      font-size: 13px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      letter-spacing: 0.5px;
+    }
+    h1 {
+      font-size: 16px;
+      font-weight: 600;
+      color: #f1f5f9;
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .palette {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #0f172a;
+      padding: 4px 8px;
+      border-radius: 20px;
+      border: 1px solid #334155;
+    }
+    .color-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .color-btn:hover {
+      transform: scale(1.15);
+    }
+    .color-btn.active {
+      border-color: #ffffff;
+      transform: scale(1.2);
+      box-shadow: 0 0 8px rgba(255, 255, 255, 0.4);
+    }
+    .btn {
+      background: #334155;
+      color: #f8fafc;
+      border: none;
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn:hover {
+      background: #475569;
+    }
+    .btn-danger {
+      background: #dc2626;
+    }
+    .btn-danger:hover {
+      background: #ef4444;
+    }
+    .telemetry {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 13px;
+      color: #94a3b8;
+      font-variant-numeric: tabular-nums;
+    }
+    .telemetry span strong {
+      color: #38bdf8;
+    }
+    .speed-selector {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: #0f172a;
+      padding: 3px 6px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+    }
+    .speed-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: #94a3b8;
+      padding: 4px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .speed-btn:hover {
+      color: #ffffff;
+      background: #1e293b;
+    }
+    .speed-btn.active {
+      background: #6366f1;
+      color: #ffffff;
+      border-color: #818cf8;
+      box-shadow: 0 0 8px rgba(99, 102, 241, 0.4);
+    }
+    .ai-presets {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .preset-btn {
+      background: #1e293b;
+      color: #cbd5e1;
+      border: 1px solid #334155;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .preset-btn:hover {
+      background: #334155;
+      color: #ffffff;
+      border-color: #6366f1;
+    }
+    #canvas-container {
+      flex: 1;
+      position: relative;
+      background: #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    #paintCanvas {
+      background: #ffffff;
+      border-radius: 8px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+      cursor: crosshair;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="title-group">
+      <div class="logo-badge">ANTIGRAVITY-OS</div>
+      <h1>Sensorimotor Paint Canvas <span style="font-weight: normal; color: #94a3b8; font-size: 14px;">(Physical Mouse Actuation)</span></h1>
+    </div>
+
+    <div class="controls">
+      <div class="speed-selector" id="speedModeSelector">
+        <button class="speed-btn" id="speed-instant" data-speed="instant">Instant</button>
+        <button class="speed-btn" id="speed-fast" data-speed="fast">Fast</button>
+        <button class="speed-btn active" id="speed-human" data-speed="human">Human</button>
+        <button class="speed-btn" id="speed-slow_sketch" data-speed="slow_sketch">Slow</button>
+      </div>
+
+      <div class="ai-presets">
+        <button class="preset-btn" id="preset-spongebob" data-preset="spongebob">🧽 SpongeBob</button>
+        <button class="preset-btn" id="preset-bikini-bottom" data-preset="bikini_bottom">🍍 Bikini Bottom</button>
+        <button class="preset-btn" id="preset-football" data-preset="football">🏈 Football</button>
+        <button class="preset-btn" id="preset-rocket" data-preset="rocket">🚀 Rocket</button>
+      </div>
+
+      <div class="palette">
+        <button class="color-btn active" id="color-black" data-color="#1e293b" style="background: #1e293b;" title="Black Outline"></button>
+        <button class="color-btn" id="color-red" data-color="#ef4444" style="background: #ef4444;" title="Red"></button>
+        <button class="color-btn" id="color-orange" data-color="#f97316" style="background: #f97316;" title="Orange Roof"></button>
+        <button class="color-btn" id="color-yellow" data-color="#facc15" style="background: #facc15;" title="Yellow Sun"></button>
+        <button class="color-btn" id="color-green" data-color="#22c55e" style="background: #22c55e;" title="Green Grass"></button>
+        <button class="color-btn" id="color-blue" data-color="#3b82f6" style="background: #3b82f6;" title="Blue Sky"></button>
+        <button class="color-btn" id="color-brown" data-color="#854d0e" style="background: #854d0e;" title="Brown Trunk"></button>
+      </div>
+
+      <button class="btn" id="clearBtn">Clear Canvas</button>
+    </div>
+
+    <div class="telemetry">
+      <span>Speed: <strong id="activeSpeedModeBadge">HUMAN</strong></span>
+      <span>Velocity: <strong id="velocityGauge">0 px/s</strong></span>
+      <span>Strokes: <strong id="strokeCount">0</strong></span>
+      <span>Points: <strong id="pointCount">0</strong></span>
+      <span>Status: <strong id="statusBadge" style="color: #4ade80;">READY</strong></span>
+    </div>
+  </header>
+
+  <div id="canvas-container">
+    <canvas id="paintCanvas"></canvas>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('paintCanvas');
+    const ctx = canvas.getContext('2d');
+    const strokeCountEl = document.getElementById('strokeCount');
+    const pointCountEl = document.getElementById('pointCount');
+    const statusBadge = document.getElementById('statusBadge');
+    const clearBtn = document.getElementById('clearBtn');
+    const colorBtns = document.querySelectorAll('.color-btn');
+
+    const activeSpeedModeBadge = document.getElementById('activeSpeedModeBadge');
+    const velocityGauge = document.getElementById('velocityGauge');
+    const speedBtns = document.querySelectorAll('.speed-btn');
+    const presetBtns = document.querySelectorAll('.preset-btn');
+
+    let isDrawing = false;
+    let currentColor = '#1e293b';
+    let currentLineWidth = 4;
+    let currentSpeedMode = 'human';
+    let strokeCounter = 0;
+    let totalPoints = 0;
+    let lastTime = 0, lastX = 0, lastY = 0, currentVelocity = 0;
+
+    window.__recorded_strokes = [];
+    let currentStroke = [];
+
+    function resizeCanvas() {
+      const container = document.getElementById('canvas-container');
+      const w = Math.min(container.clientWidth - 32, 1200);
+      const h = Math.min(container.clientHeight - 32, 720);
+      
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+
+      ctx.scale(dpr, dpr);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = currentColor;
+      ctx.lineWidth = currentLineWidth;
+
+      // Expose canvas bounding rect for native actuators
+      window.__canvas_rect = canvas.getBoundingClientRect();
+    }
+
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    function getCoords(e) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top
+      };
+    }
+
+    function startDraw(e) {
+      isDrawing = true;
+      statusBadge.textContent = 'DRAWING';
+      statusBadge.style.color = '#38bdf8';
+      const pt = getCoords(e);
+      lastTime = performance.now();
+      lastX = pt.x;
+      lastY = pt.y;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+      currentStroke = [{ x: pt.x, y: pt.y, color: currentColor, width: currentLineWidth }];
+      totalPoints++;
+      pointCountEl.textContent = totalPoints;
+    }
+
+    function draw(e) {
+      if (!isDrawing) return;
+      const pt = getCoords(e);
+
+      const now = performance.now();
+      if (lastTime > 0) {
+        const dt = (now - lastTime) / 1000.0;
+        if (dt > 0.005) {
+          const dist = Math.hypot(pt.x - lastX, pt.y - lastY);
+          currentVelocity = Math.round(dist / dt);
+          if (velocityGauge) velocityGauge.textContent = `${currentVelocity} px/s`;
+        }
+      }
+      lastTime = now;
+      lastX = pt.x;
+      lastY = pt.y;
+
+      ctx.lineTo(pt.x, pt.y);
+      ctx.strokeStyle = currentColor;
+      ctx.lineWidth = currentLineWidth;
+      ctx.stroke();
+      currentStroke.push({ x: pt.x, y: pt.y });
+      totalPoints++;
+      pointCountEl.textContent = totalPoints;
+    }
+
+    function stopDraw() {
+      if (!isDrawing) return;
+      isDrawing = false;
+      ctx.closePath();
+      strokeCounter++;
+      strokeCountEl.textContent = strokeCounter;
+      statusBadge.textContent = 'IDLE';
+      statusBadge.style.color = '#4ade80';
+      if (velocityGauge) velocityGauge.textContent = '0 px/s';
+      lastTime = 0;
+      if (currentStroke.length > 0) {
+        window.__recorded_strokes.push(currentStroke);
+      }
+    }
+
+    canvas.addEventListener('mousedown', startDraw);
+    canvas.addEventListener('mousemove', draw);
+    canvas.addEventListener('mouseup', stopDraw);
+    canvas.addEventListener('mouseleave', stopDraw);
+
+    // Color palette selection
+    colorBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        colorBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentColor = btn.getAttribute('data-color');
+        ctx.strokeStyle = currentColor;
+      });
+    });
+
+    clearBtn.addEventListener('click', () => {
+      const dpr = window.devicePixelRatio || 1;
+      ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+      strokeCounter = 0;
+      totalPoints = 0;
+      strokeCountEl.textContent = 0;
+      pointCountEl.textContent = 0;
+      if (velocityGauge) velocityGauge.textContent = '0 px/s';
+      window.__recorded_strokes = [];
+    });
+
+    // Speed mode selection
+    window.setSpeedMode = function(mode) {
+      currentSpeedMode = mode.toLowerCase();
+      speedBtns.forEach(b => {
+        b.classList.toggle('active', b.getAttribute('data-speed') === currentSpeedMode);
+      });
+      if (activeSpeedModeBadge) {
+        activeSpeedModeBadge.textContent = currentSpeedMode.toUpperCase();
+      }
+    };
+    window.getSpeedMode = function() { return currentSpeedMode; };
+
+    speedBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        window.setSpeedMode(btn.getAttribute('data-speed'));
+      });
+    });
+
+    // Preset handlers
+    window.executePreset = async function(name) {
+      statusBadge.textContent = 'ACTUATING';
+      statusBadge.style.color = '#c084fc';
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.width / dpr, h = canvas.height / dpr, cx = w / 2, cy = h / 2;
+      ctx.beginPath();
+      ctx.strokeStyle = currentColor;
+      ctx.lineWidth = currentLineWidth;
+      if (name === 'football') {
+        ctx.ellipse(cx, cy, 140, 90, 0, 0, 2 * Math.PI);
+      } else if (name === 'rocket') {
+        ctx.rect(cx - 30, cy - 80, 60, 160);
+      } else if (name === 'spongebob') {
+        ctx.rect(cx - 70, cy - 70, 140, 140);
+      } else {
+        ctx.arc(cx, cy, 80, 0, 2 * Math.PI);
+      }
+      ctx.stroke();
+      strokeCounter++;
+      strokeCountEl.textContent = strokeCounter;
+      statusBadge.textContent = 'IDLE';
+      statusBadge.style.color = '#4ade80';
+    };
+
+    presetBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        window.executePreset(btn.getAttribute('data-preset'));
+      });
+    });
+
+    window.selectColor = function(colorName) {
+      const btn = document.getElementById('color-' + colorName);
+      if (btn) btn.click();
+    };
+
+    window.getCanvasViewportBounds = function() {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        window_width: window.innerWidth,
+        window_height: window.innerHeight,
+        screen_x: window.screenX,
+        screen_y: window.screenY
+      };
+    };
+  </script>
+</body>
+</html>

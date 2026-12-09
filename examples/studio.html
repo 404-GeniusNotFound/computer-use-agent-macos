@@ -1,0 +1,1183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Antigravity Studio - Sensorimotor Creative Studio & Motor Control UI</title>
+  <style>
+    :root {
+      --bg-dark: #090d16;
+      --panel-bg: rgba(15, 23, 42, 0.75);
+      --panel-border: #1e293b;
+      --accent-indigo: #6366f1;
+      --accent-purple: #a855f7;
+      --accent-cyan: #06b6d4;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-rose: #f43f5e;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", Helvetica, Arial, sans-serif;
+      background: var(--bg-dark);
+      color: var(--text-main);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+
+    /* Studio Header */
+    header {
+      background: rgba(15, 23, 42, 0.9);
+      backdrop-filter: blur(12px);
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--panel-border);
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+      z-index: 20;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .brand-badge {
+      background: linear-gradient(135deg, var(--accent-indigo), var(--accent-purple));
+      color: white;
+      font-weight: 800;
+      font-size: 13px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      letter-spacing: 0.8px;
+      box-shadow: 0 0 16px rgba(99, 102, 241, 0.45);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .brand-badge span {
+      font-size: 16px;
+    }
+
+    .studio-title {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .studio-title h1 {
+      font-size: 15px;
+      font-weight: 700;
+      color: #f1f5f9;
+      letter-spacing: -0.2px;
+    }
+
+    .studio-title span {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+
+    /* Live Telemetry Bar in Header */
+    .telemetry-bar {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      background: rgba(10, 15, 30, 0.8);
+      border: 1px solid var(--panel-border);
+      padding: 6px 16px;
+      border-radius: 24px;
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .telemetry-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .telemetry-item strong {
+      color: #e2e8f0;
+      font-weight: 600;
+    }
+
+    .telemetry-item .badge {
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .badge-ready { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+    .badge-drawing { background: rgba(6, 182, 212, 0.2); color: #22d3ee; border: 1px solid rgba(6, 182, 212, 0.3); }
+    .badge-actuating { background: rgba(168, 85, 247, 0.2); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3); }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn {
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn:hover {
+      background: #334155;
+      border-color: #475569;
+      transform: translateY(-1px);
+    }
+
+    .btn:active {
+      transform: translateY(0);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #4f46e5, #7c3aed);
+      border-color: #6366f1;
+      color: white;
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #4338ca, #6d28d9);
+      box-shadow: 0 0 12px rgba(99, 102, 241, 0.4);
+    }
+
+    .btn-danger {
+      background: rgba(225, 29, 72, 0.2);
+      border-color: rgba(225, 29, 72, 0.4);
+      color: #fda4af;
+    }
+
+    .btn-danger:hover {
+      background: #e11d48;
+      color: white;
+    }
+
+    /* Main Workspace */
+    .studio-workspace {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* Left Control Sidebar */
+    .studio-sidebar {
+      width: 320px;
+      background: rgba(15, 23, 42, 0.7);
+      backdrop-filter: blur(10px);
+      border-right: 1px solid var(--panel-border);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      padding: 16px;
+      overflow-y: auto;
+      z-index: 10;
+    }
+
+    .section-box {
+      background: rgba(11, 15, 25, 0.85);
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .section-title .desc {
+      font-size: 10px;
+      color: #64748b;
+      text-transform: none;
+      font-weight: 400;
+    }
+
+    /* Speed Mode Selector */
+    .speed-selector-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .speed-btn {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      color: #94a3b8;
+      padding: 10px 8px;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.2s ease;
+      text-align: center;
+    }
+
+    .speed-btn small {
+      font-size: 9px;
+      font-weight: 400;
+      color: #64748b;
+    }
+
+    .speed-btn:hover {
+      background: #1e293b;
+      color: #f1f5f9;
+      border-color: #334155;
+    }
+
+    .speed-btn.active {
+      background: linear-gradient(135deg, rgba(99, 102, 241, 0.2), rgba(168, 85, 247, 0.25));
+      border-color: var(--accent-indigo);
+      color: #ffffff;
+      box-shadow: 0 0 14px rgba(99, 102, 241, 0.35);
+    }
+
+    .speed-btn.active small {
+      color: #c7d2fe;
+    }
+
+    /* Tool Selector */
+    .tool-group {
+      display: flex;
+      gap: 8px;
+    }
+
+    .tool-btn {
+      flex: 1;
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      color: #94a3b8;
+      padding: 8px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+
+    .tool-btn.active {
+      background: #1e293b;
+      border-color: var(--accent-cyan);
+      color: #38bdf8;
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
+    }
+
+    /* Palette */
+    .palette-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 8px;
+      align-items: center;
+    }
+
+    .color-btn {
+      width: 100%;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s;
+      outline: none;
+    }
+
+    .color-btn:hover {
+      transform: scale(1.15);
+    }
+
+    .color-btn.active {
+      border-color: #ffffff;
+      transform: scale(1.2);
+      box-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
+    }
+
+    .color-picker-wrapper {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      overflow: hidden;
+      border: 2px solid #334155;
+      cursor: pointer;
+    }
+
+    #colorPicker {
+      position: absolute;
+      top: -50%;
+      left: -50%;
+      width: 200%;
+      height: 200%;
+      cursor: pointer;
+      border: none;
+    }
+
+    /* Brush Size */
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    #brushSizeSlider {
+      flex: 1;
+      accent-color: var(--accent-indigo);
+      height: 4px;
+      background: #1e293b;
+      border-radius: 2px;
+      cursor: pointer;
+    }
+
+    .brush-preview-dot {
+      width: 24px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0f172a;
+      border-radius: 6px;
+      border: 1px solid #1e293b;
+    }
+
+    .brush-preview-dot-inner {
+      border-radius: 50%;
+      background: #ffffff;
+      transition: all 0.1s ease;
+    }
+
+    /* AI Action Bar & Presets */
+    .ai-preset-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .preset-btn {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      color: #cbd5e1;
+      padding: 9px 8px;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .preset-btn:hover {
+      background: rgba(99, 102, 241, 0.15);
+      border-color: var(--accent-indigo);
+      color: #ffffff;
+      transform: translateY(-1px);
+    }
+
+    .preset-btn small {
+      font-size: 9px;
+      color: #64748b;
+      font-weight: 400;
+    }
+
+    .ai-prompt-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    #aiPromptInput {
+      background: #0f172a;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    #aiPromptInput:focus {
+      border-color: var(--accent-indigo);
+      box-shadow: 0 0 10px rgba(99, 102, 241, 0.3);
+    }
+
+    /* Canvas Central Container */
+    #canvas-container {
+      flex: 1;
+      position: relative;
+      background: radial-gradient(circle at center, #131d33 0%, #090d16 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      overflow: hidden;
+    }
+
+    #paintCanvas {
+      background: #ffffff;
+      border-radius: 12px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.05);
+      cursor: crosshair;
+      touch-action: none;
+    }
+
+    /* Live Telemetry Floating Pill */
+    .floating-telemetry {
+      position: absolute;
+      bottom: 20px;
+      right: 24px;
+      background: rgba(15, 23, 42, 0.85);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--panel-border);
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      z-index: 15;
+    }
+
+    .floating-telemetry span strong {
+      color: #38bdf8;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Studio Navigation Bar -->
+  <header>
+    <div class="brand-group">
+      <div class="brand-badge">
+        <span>⚡</span> ANTIGRAVITY STUDIO
+      </div>
+      <div class="studio-title">
+        <h1>Human-Paced Sensorimotor Studio</h1>
+        <span>Biological Motor Pacing • Flash-Hogan Easing • Viviani Two-Thirds Law</span>
+      </div>
+    </div>
+
+    <!-- Live Telemetry Display -->
+    <div class="telemetry-bar">
+      <div class="telemetry-item">
+        <span>Speed:</span>
+        <strong id="activeSpeedModeBadge" style="color: #c084fc;">HUMAN</strong>
+      </div>
+      <div class="telemetry-item">
+        <span>Velocity:</span>
+        <strong id="velocityGauge">0.0 px/s</strong>
+      </div>
+      <div class="telemetry-item">
+        <span>Strokes:</span>
+        <strong id="strokeCount">0</strong>
+      </div>
+      <div class="telemetry-item">
+        <span>Waypoints:</span>
+        <strong id="pointCount">0</strong>
+      </div>
+      <div class="telemetry-item">
+        <span>Status:</span>
+        <span class="badge badge-ready" id="statusBadge">READY</span>
+      </div>
+    </div>
+
+    <!-- Action Toolbar -->
+    <div class="header-actions">
+      <button class="btn" id="exportPngBtn" title="Download Canvas as PNG">
+        🖼️ Export PNG
+      </button>
+      <button class="btn" id="exportJsonBtn" title="Export Vector Stroke Coordinates">
+        📦 Export JSON
+      </button>
+      <button class="btn btn-danger" id="clearBtn" title="Clear all drawing strokes">
+        🗑️ Clear
+      </button>
+    </div>
+  </header>
+
+  <!-- Studio Workspace -->
+  <div class="studio-workspace">
+    <!-- Left Sidebar: Controls, Palettes, AI Presets -->
+    <aside class="studio-sidebar">
+      
+      <!-- Speed Mode Selector Section -->
+      <div class="section-box">
+        <div class="section-title">
+          <span>Speed Mode</span>
+          <span class="desc" id="speedModeDesc">12-18ms biological pacing</span>
+        </div>
+        <div class="speed-selector-grid" id="speedModeSelector">
+          <button class="speed-btn" id="speed-instant" data-speed="instant">
+            <span>⚡ Instant</span>
+            <small>0ms • 200Hz Burst</small>
+          </button>
+          <button class="speed-btn" id="speed-fast" data-speed="fast">
+            <span>🚀 Fast</span>
+            <small>2-4ms • ~60Hz</small>
+          </button>
+          <button class="speed-btn active" id="speed-human" data-speed="human">
+            <span>🧠 Human-Paced</span>
+            <small>15ms • Flash-Hogan</small>
+          </button>
+          <button class="speed-btn" id="speed-slow_sketch" data-speed="slow_sketch">
+            <span>🎨 Slow Sketch</span>
+            <small>40ms • Artisan</small>
+          </button>
+        </div>
+      </div>
+
+      <!-- Tools Section -->
+      <div class="section-box">
+        <div class="section-title">Drawing Tool</div>
+        <div class="tool-group">
+          <button class="tool-btn active" id="tool-pencil">
+            ✏️ Pencil
+          </button>
+          <button class="tool-btn" id="tool-eraser">
+            🧹 Eraser
+          </button>
+        </div>
+      </div>
+
+      <!-- Color Palette Section -->
+      <div class="section-box">
+        <div class="section-title">Color Palette</div>
+        <div class="palette-grid">
+          <button class="color-btn active" id="color-black" data-color="#1e293b" style="background: #1e293b;" title="Ink Charcoal"></button>
+          <button class="color-btn" id="color-red" data-color="#ef4444" style="background: #ef4444;" title="Red"></button>
+          <button class="color-btn" id="color-orange" data-color="#f97316" style="background: #f97316;" title="Orange"></button>
+          <button class="color-btn" id="color-yellow" data-color="#facc15" style="background: #facc15;" title="Yellow Sponge"></button>
+          <button class="color-btn" id="color-green" data-color="#10b981" style="background: #10b981;" title="Emerald Green"></button>
+          <button class="color-btn" id="color-cyan" data-color="#06b6d4" style="background: #06b6d4;" title="Cyan Ocean"></button>
+          <button class="color-btn" id="color-blue" data-color="#3b82f6" style="background: #3b82f6;" title="Blue Sky"></button>
+          <button class="color-btn" id="color-purple" data-color="#8b5cf6" style="background: #8b5cf6;" title="Purple Jellyfish"></button>
+          <button class="color-btn" id="color-pink" data-color="#ec4899" style="background: #ec4899;" title="Pink Coral"></button>
+          <button class="color-btn" id="color-brown" data-color="#854d0e" style="background: #854d0e;" title="Brown Leather"></button>
+          <button class="color-btn" id="color-white" data-color="#ffffff" style="background: #ffffff;" title="White"></button>
+          <div class="color-picker-wrapper" title="Custom Color Picker">
+            <input type="color" id="colorPicker" value="#1e293b" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Brush Size Section -->
+      <div class="section-box">
+        <div class="section-title">
+          <span>Brush Size</span>
+          <span id="brushSizeVal" class="desc">4px</span>
+        </div>
+        <div class="slider-row">
+          <input type="range" id="brushSizeSlider" min="1" max="50" value="4" />
+          <div class="brush-preview-dot">
+            <div class="brush-preview-dot-inner" id="brushSizePreview" style="width: 4px; height: 4px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- AI Action Bar & Presets -->
+      <div class="section-box">
+        <div class="section-title">
+          <span>AI Action Presets</span>
+          <span class="desc">Biological Vector Paths</span>
+        </div>
+        <div class="ai-preset-grid">
+          <button class="preset-btn" id="preset-spongebob" data-preset="spongebob">
+            <span>🧽 SpongeBob</span>
+            <small>Character Portrait</small>
+          </button>
+          <button class="preset-btn" id="preset-bikini-bottom" data-preset="bikini_bottom">
+            <span>🍍 Bikini Bottom</span>
+            <small>Pineapple & Jellyfish</small>
+          </button>
+          <button class="preset-btn" id="preset-football" data-preset="football">
+            <span>🏈 Football Seams</span>
+            <small>Contour Snapped</small>
+          </button>
+          <button class="preset-btn" id="preset-rocket" data-preset="rocket">
+            <span>🚀 Rocket Ship</span>
+            <small>Fuselage & Window</small>
+          </button>
+        </div>
+
+        <!-- Custom Prompt Input -->
+        <div class="ai-prompt-box">
+          <input type="text" id="aiPromptInput" placeholder="Custom prompt e.g. 'Starry Galaxy'..." />
+          <button class="btn btn-primary" id="aiDrawBtn">
+            ✨ Execute AI Draw
+          </button>
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- Center Canvas Area -->
+    <main id="canvas-container">
+      <canvas id="paintCanvas"></canvas>
+
+      <!-- Floating Viewport Telemetry -->
+      <div class="floating-telemetry">
+        <span>Viewport: <strong id="canvasBoundsTelemetry">1200x720 (DPR 2)</strong></span>
+        <span>Mode: <strong id="telemetryModeText">Human-Paced Easing</strong></span>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // Elements
+    const canvas = document.getElementById('paintCanvas');
+    const ctx = canvas.getContext('2d');
+    const strokeCountEl = document.getElementById('strokeCount');
+    const pointCountEl = document.getElementById('pointCount');
+    const statusBadge = document.getElementById('statusBadge');
+    const velocityGauge = document.getElementById('velocityGauge');
+    const activeSpeedModeBadge = document.getElementById('activeSpeedModeBadge');
+    const speedModeDesc = document.getElementById('speedModeDesc');
+    const telemetryModeText = document.getElementById('telemetryModeText');
+    const canvasBoundsTelemetry = document.getElementById('canvasBoundsTelemetry');
+
+    // Controls
+    const speedBtns = document.querySelectorAll('.speed-btn');
+    const toolBtns = document.querySelectorAll('.tool-btn');
+    const colorBtns = document.querySelectorAll('.color-btn');
+    const colorPicker = document.getElementById('colorPicker');
+    const brushSlider = document.getElementById('brushSizeSlider');
+    const brushSizeVal = document.getElementById('brushSizeVal');
+    const brushSizePreview = document.getElementById('brushSizePreview');
+    const clearBtn = document.getElementById('clearBtn');
+    const exportPngBtn = document.getElementById('exportPngBtn');
+    const exportJsonBtn = document.getElementById('exportJsonBtn');
+    const presetBtns = document.querySelectorAll('.preset-btn');
+    const aiDrawBtn = document.getElementById('aiDrawBtn');
+    const aiPromptInput = document.getElementById('aiPromptInput');
+
+    // State
+    let isDrawing = false;
+    let currentTool = 'pencil';
+    let currentColor = '#1e293b';
+    let currentLineWidth = 4;
+    let currentSpeedMode = 'human';
+    let strokeCounter = 0;
+    let totalPoints = 0;
+
+    // Velocity computation variables
+    let lastTime = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let currentVelocity = 0;
+
+    // Recorded strokes storage for playback / export / automated inspection
+    window.__recorded_strokes = [];
+    window.__studio_canvas = canvas;
+    let currentStroke = [];
+
+    // Speed mode descriptions
+    const SPEED_DESCRIPTIONS = {
+      'instant': '0ms delay • 200Hz machine burst',
+      'fast': '2-4ms inter-step delay • ~60Hz stream',
+      'human': '12-18ms delay • Flash-Hogan biological easing',
+      'slow_sketch': '30-50ms delay • 250ms contemplation pauses'
+    };
+
+    // Resize canvas with retina DPI
+    function resizeCanvas() {
+      const container = document.getElementById('canvas-container');
+      const w = Math.min(container.clientWidth - 48, 1200);
+      const h = Math.min(container.clientHeight - 48, 720);
+      
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+
+      ctx.scale(dpr, dpr);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = currentColor;
+      ctx.lineWidth = currentLineWidth;
+
+      // Update telemetry
+      canvasBoundsTelemetry.textContent = `${w}x${h} (DPR ${dpr})`;
+      window.__canvas_rect = canvas.getBoundingClientRect();
+    }
+
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    function getCoords(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: clientX - rect.left,
+        y: clientY - rect.top
+      };
+    }
+
+    // Velocity update
+    function updateVelocity(x, y) {
+      const now = performance.now();
+      if (lastTime > 0) {
+        const dt = (now - lastTime) / 1000.0;
+        if (dt > 0.005) {
+          const dist = Math.hypot(x - lastX, y - lastY);
+          const instVelocity = dist / dt;
+          currentVelocity = Math.round(currentVelocity * 0.7 + instVelocity * 0.3);
+          velocityGauge.textContent = `${currentVelocity} px/s`;
+        }
+      }
+      lastTime = now;
+      lastX = x;
+      lastY = y;
+    }
+
+    function setStatus(status, className = 'badge-ready') {
+      statusBadge.textContent = status;
+      statusBadge.className = `badge ${className}`;
+    }
+
+    function startDraw(e) {
+      isDrawing = true;
+      setStatus('DRAWING', 'badge-drawing');
+      const pt = getCoords(e);
+      lastTime = performance.now();
+      lastX = pt.x;
+      lastY = pt.y;
+
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+
+      const color = (currentTool === 'eraser') ? '#ffffff' : currentColor;
+      const width = (currentTool === 'eraser') ? currentLineWidth * 3 : currentLineWidth;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+
+      currentStroke = [{
+        x: pt.x,
+        y: pt.y,
+        color: color,
+        width: width,
+        tool: currentTool,
+        time: performance.now()
+      }];
+
+      totalPoints++;
+      pointCountEl.textContent = totalPoints;
+    }
+
+    function draw(e) {
+      if (!isDrawing) return;
+      const pt = getCoords(e);
+      updateVelocity(pt.x, pt.y);
+
+      ctx.lineTo(pt.x, pt.y);
+      ctx.stroke();
+
+      currentStroke.push({
+        x: pt.x,
+        y: pt.y,
+        time: performance.now()
+      });
+
+      totalPoints++;
+      pointCountEl.textContent = totalPoints;
+    }
+
+    function stopDraw() {
+      if (!isDrawing) return;
+      isDrawing = false;
+      ctx.closePath();
+      strokeCounter++;
+      strokeCountEl.textContent = strokeCounter;
+      setStatus('READY', 'badge-ready');
+      velocityGauge.textContent = '0.0 px/s';
+      lastTime = 0;
+
+      if (currentStroke.length > 0) {
+        window.__recorded_strokes.push(currentStroke);
+      }
+    }
+
+    // Mouse & Touch Listeners
+    canvas.addEventListener('mousedown', startDraw);
+    canvas.addEventListener('mousemove', draw);
+    canvas.addEventListener('mouseup', stopDraw);
+    canvas.addEventListener('mouseleave', stopDraw);
+
+    canvas.addEventListener('touchstart', (e) => { e.preventDefault(); startDraw(e); }, { passive: false });
+    canvas.addEventListener('touchmove', (e) => { e.preventDefault(); draw(e); }, { passive: false });
+    canvas.addEventListener('touchend', stopDraw);
+
+    // Speed Mode Selector
+    function setSpeedMode(mode) {
+      currentSpeedMode = mode.toLowerCase();
+      speedBtns.forEach(b => {
+        b.classList.toggle('active', b.getAttribute('data-speed') === currentSpeedMode);
+      });
+      activeSpeedModeBadge.textContent = currentSpeedMode.toUpperCase().replace('_', ' ');
+      speedModeDesc.textContent = SPEED_DESCRIPTIONS[currentSpeedMode] || '';
+      telemetryModeText.textContent = `${activeSpeedModeBadge.textContent} Easing`;
+
+      if (currentSpeedMode === 'instant') activeSpeedModeBadge.style.color = '#38bdf8';
+      else if (currentSpeedMode === 'fast') activeSpeedModeBadge.style.color = '#34d399';
+      else if (currentSpeedMode === 'human') activeSpeedModeBadge.style.color = '#c084fc';
+      else if (currentSpeedMode === 'slow_sketch') activeSpeedModeBadge.style.color = '#fbbf24';
+    }
+
+    speedBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        setSpeedMode(btn.getAttribute('data-speed'));
+      });
+    });
+
+    // Tool Selector
+    toolBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        toolBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentTool = (btn.id === 'tool-eraser') ? 'eraser' : 'pencil';
+      });
+    });
+
+    // Color Palette
+    colorBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        colorBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentColor = btn.getAttribute('data-color');
+        if (currentTool === 'pencil') {
+          ctx.strokeStyle = currentColor;
+        }
+        brushSizePreview.style.background = currentColor;
+      });
+    });
+
+    colorPicker.addEventListener('input', (e) => {
+      colorBtns.forEach(b => b.classList.remove('active'));
+      currentColor = e.target.value;
+      if (currentTool === 'pencil') {
+        ctx.strokeStyle = currentColor;
+      }
+      brushSizePreview.style.background = currentColor;
+    });
+
+    // Brush Size
+    brushSlider.addEventListener('input', (e) => {
+      currentLineWidth = parseInt(e.target.value, 10);
+      brushSizeVal.textContent = currentLineWidth + 'px';
+      brushSizePreview.style.width = Math.min(22, Math.max(2, currentLineWidth)) + 'px';
+      brushSizePreview.style.height = Math.min(22, Math.max(2, currentLineWidth)) + 'px';
+      ctx.lineWidth = currentLineWidth;
+    });
+
+    // Clear Canvas
+    clearBtn.addEventListener('click', () => {
+      const dpr = window.devicePixelRatio || 1;
+      ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+      strokeCounter = 0;
+      totalPoints = 0;
+      strokeCountEl.textContent = 0;
+      pointCountEl.textContent = 0;
+      velocityGauge.textContent = '0.0 px/s';
+      window.__recorded_strokes = [];
+      setStatus('READY', 'badge-ready');
+    });
+
+    // Export PNG
+    exportPngBtn.addEventListener('click', () => {
+      const link = document.createElement('a');
+      link.download = `antigravity-studio-artwork-${Date.now()}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    });
+
+    // Export JSON Vector Data
+    exportJsonBtn.addEventListener('click', () => {
+      const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify({
+        version: "1.1.0",
+        speedMode: currentSpeedMode,
+        strokesCount: strokeCounter,
+        totalPoints: totalPoints,
+        strokes: window.__recorded_strokes
+      }, null, 2));
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.setAttribute("href", dataStr);
+      downloadAnchor.setAttribute("download", `antigravity-strokes-${Date.now()}.json`);
+      downloadAnchor.click();
+    });
+
+    // Preset Execution Engine
+    async function animateStrokeBezier(p0, p1, p2, strokeColor, strokeWidth, steps, stepDelayMs) {
+      ctx.beginPath();
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = strokeWidth;
+      ctx.moveTo(p0.x, p0.y);
+
+      const strokeRecord = [{ x: p0.x, y: p0.y, color: strokeColor, width: strokeWidth }];
+      totalPoints++;
+
+      for (let i = 1; i <= steps; i++) {
+        const tau = i / steps;
+        // Flash-Hogan biological minimum-jerk easing: s = 10*tau^3 - 15*tau^4 + 6*tau^5
+        const s = (currentSpeedMode === 'instant') ? tau : (10 * Math.pow(tau, 3) - 15 * Math.pow(tau, 4) + 6 * Math.pow(tau, 5));
+        const omt = 1 - s;
+        const cx = omt * omt * p0.x + 2 * omt * s * p1.x + s * s * p2.x;
+        const cy = omt * omt * p0.y + 2 * omt * s * p1.y + s * s * p2.y;
+
+        ctx.lineTo(cx, cy);
+        ctx.stroke();
+
+        strokeRecord.push({ x: cx, y: cy });
+        totalPoints++;
+        pointCountEl.textContent = totalPoints;
+
+        if (stepDelayMs > 0) {
+          await new Promise(r => setTimeout(r, stepDelayMs));
+        }
+      }
+
+      ctx.closePath();
+      strokeCounter++;
+      strokeCountEl.textContent = strokeCounter;
+      window.__recorded_strokes.push(strokeRecord);
+    }
+
+    async function executePreset(name) {
+      setStatus('ACTUATING', 'badge-actuating');
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.width / dpr;
+      const h = canvas.height / dpr;
+      const cx = w / 2;
+      const cy = h / 2;
+
+      // Speed configuration
+      let stepDelayMs = 15;
+      let transitDelayMs = 80;
+      let strokeSteps = 25;
+
+      if (currentSpeedMode === 'instant') {
+        stepDelayMs = 0;
+        transitDelayMs = 0;
+        strokeSteps = 15;
+      } else if (currentSpeedMode === 'fast') {
+        stepDelayMs = 3;
+        transitDelayMs = 15;
+        strokeSteps = 20;
+      } else if (currentSpeedMode === 'human') {
+        stepDelayMs = 15;
+        transitDelayMs = 80;
+        strokeSteps = 30;
+      } else if (currentSpeedMode === 'slow_sketch') {
+        stepDelayMs = 35;
+        transitDelayMs = 220;
+        strokeSteps = 40;
+      }
+
+      const drawBeziers = async (bezierList) => {
+        for (const b of bezierList) {
+          await animateStrokeBezier(b.p0, b.p1, b.p2, b.color, b.width, strokeSteps, stepDelayMs);
+          if (transitDelayMs > 0) {
+            await new Promise(r => setTimeout(r, transitDelayMs));
+          }
+        }
+      };
+
+      if (name === 'football') {
+        // Football Spheroid & Seams
+        const rMaj = w * 0.24;
+        const rMin = h * 0.16;
+        const beziers = [
+          // Upper contour
+          { p0: { x: cx - rMaj, y: cy }, p1: { x: cx, y: cy - rMin * 1.3 }, p2: { x: cx + rMaj, y: cy }, color: '#854d0e', width: 6 },
+          // Lower contour
+          { p0: { x: cx + rMaj, y: cy }, p1: { x: cx, y: cy + rMin * 1.3 }, p2: { x: cx - rMaj, y: cy }, color: '#854d0e', width: 6 },
+          // Central longitudinal seam
+          { p0: { x: cx - rMaj, y: cy }, p1: { x: cx, y: cy - 4 }, p2: { x: cx + rMaj, y: cy }, color: '#1e293b', width: 4 },
+          // Laces
+          { p0: { x: cx - 45, y: cy - 18 }, p1: { x: cx - 45, y: cy }, p2: { x: cx - 45, y: cy + 18 }, color: '#ffffff', width: 3 },
+          { p0: { x: cx - 15, y: cy - 20 }, p1: { x: cx - 15, y: cy }, p2: { x: cx - 15, y: cy + 20 }, color: '#ffffff', width: 3 },
+          { p0: { x: cx + 15, y: cy - 20 }, p1: { x: cx + 15, y: cy }, p2: { x: cx + 15, y: cy + 20 }, color: '#ffffff', width: 3 },
+          { p0: { x: cx + 45, y: cy - 18 }, p1: { x: cx + 45, y: cy }, p2: { x: cx + 45, y: cy + 18 }, color: '#ffffff', width: 3 },
+          // Tip stripes
+          { p0: { x: cx - rMaj + 40, y: cy - 35 }, p1: { x: cx - rMaj + 45, y: cy }, p2: { x: cx - rMaj + 40, y: cy + 35 }, color: '#ffffff', width: 4 },
+          { p0: { x: cx + rMaj - 40, y: cy - 35 }, p1: { x: cx + rMaj - 45, y: cy }, p2: { x: cx + rMaj - 40, y: cy + 35 }, color: '#ffffff', width: 4 },
+        ];
+        await drawBeziers(beziers);
+
+      } else if (name === 'rocket') {
+        // Rocket Ship
+        const bw = 50;
+        const topY = cy - 120;
+        const botY = cy + 90;
+        const beziers = [
+          // Left Fuselage
+          { p0: { x: cx, y: topY - 50 }, p1: { x: cx - bw, y: topY }, p2: { x: cx - bw, y: botY }, color: '#1e293b', width: 4 },
+          // Right Fuselage
+          { p0: { x: cx, y: topY - 50 }, p1: { x: cx + bw, y: topY }, p2: { x: cx + bw, y: botY }, color: '#1e293b', width: 4 },
+          // Rocket Nosecone Seam
+          { p0: { x: cx - bw + 8, y: topY + 20 }, p1: { x: cx, y: topY + 28 }, p2: { x: cx + bw - 8, y: topY + 20 }, color: '#ef4444', width: 5 },
+          // Circular Viewport Window
+          { p0: { x: cx - 22, y: cy - 20 }, p1: { x: cx, y: cy - 45 }, p2: { x: cx + 22, y: cy - 20 }, color: '#06b6d4', width: 4 },
+          { p0: { x: cx + 22, y: cy - 20 }, p1: { x: cx, y: cy + 5 }, p2: { x: cx - 22, y: cy - 20 }, color: '#06b6d4', width: 4 },
+          // Left Fin
+          { p0: { x: cx - bw, y: botY - 40 }, p1: { x: cx - bw - 45, y: botY + 10 }, p2: { x: cx - bw + 10, y: botY }, color: '#ef4444', width: 4 },
+          // Right Fin
+          { p0: { x: cx + bw, y: botY - 40 }, p1: { x: cx + bw + 45, y: botY + 10 }, p2: { x: cx + bw - 10, y: botY }, color: '#ef4444', width: 4 },
+          // Rocket Thruster Flame
+          { p0: { x: cx - 20, y: botY }, p1: { x: cx, y: botY + 50 }, p2: { x: cx + 20, y: botY }, color: '#f97316', width: 4 },
+        ];
+        await drawBeziers(beziers);
+
+      } else if (name === 'spongebob') {
+        // SpongeBob Character
+        const sw = 100;
+        const sh = 120;
+        const beziers = [
+          // Yellow Sponge Head & Body Contour
+          { p0: { x: cx - sw, y: cy - sh }, p1: { x: cx, y: cy - sh - 10 }, p2: { x: cx + sw, y: cy - sh }, color: '#facc15', width: 6 },
+          { p0: { x: cx + sw, y: cy - sh }, p1: { x: cx + sw + 8, y: cy }, p2: { x: cx + sw, y: cy + sh * 0.5 }, color: '#facc15', width: 6 },
+          { p0: { x: cx + sw, y: cy + sh * 0.5 }, p1: { x: cx, y: cy + sh * 0.5 + 8 }, p2: { x: cx - sw, y: cy + sh * 0.5 }, color: '#facc15', width: 6 },
+          { p0: { x: cx - sw, y: cy + sh * 0.5 }, p1: { x: cx - sw - 8, y: cy }, p2: { x: cx - sw, y: cy - sh }, color: '#facc15', width: 6 },
+          // Eyes (Left & Right)
+          { p0: { x: cx - 45, y: cy - 35 }, p1: { x: cx - 25, y: cy - 65 }, p2: { x: cx - 5, y: cy - 35 }, color: '#1e293b', width: 3 },
+          { p0: { x: cx - 5, y: cy - 35 }, p1: { x: cx - 25, y: cy - 5 }, p2: { x: cx - 45, y: cy - 35 }, color: '#1e293b', width: 3 },
+          { p0: { x: cx + 5, y: cy - 35 }, p1: { x: cx + 25, y: cy - 65 }, p2: { x: cx + 45, y: cy - 35 }, color: '#1e293b', width: 3 },
+          { p0: { x: cx + 45, y: cy - 35 }, p1: { x: cx + 25, y: cy - 5 }, p2: { x: cx + 5, y: cy - 35 }, color: '#1e293b', width: 3 },
+          // Big Wide Smile & Teeth
+          { p0: { x: cx - 55, y: cy + 5 }, p1: { x: cx, y: cy + 45 }, p2: { x: cx + 55, y: cy + 5 }, color: '#1e293b', width: 4 },
+          { p0: { x: cx - 12, y: cy + 22 }, p1: { x: cx - 12, y: cy + 34 }, p2: { x: cx - 2, y: cy + 34 }, color: '#1e293b', width: 2 },
+          { p0: { x: cx + 2, y: cy + 34 }, p1: { x: cx + 12, y: cy + 34 }, p2: { x: cx + 12, y: cy + 22 }, color: '#1e293b', width: 2 },
+          // Brown Square Pants
+          { p0: { x: cx - sw, y: cy + sh * 0.5 }, p1: { x: cx - sw, y: cy + sh * 0.8 }, p2: { x: cx + sw, y: cy + sh * 0.8 }, color: '#854d0e', width: 5 },
+          // Red Tie
+          { p0: { x: cx - 10, y: cy + sh * 0.5 + 4 }, p1: { x: cx, y: cy + sh * 0.7 }, p2: { x: cx + 10, y: cy + sh * 0.5 + 4 }, color: '#ef4444', width: 4 },
+        ];
+        await drawBeziers(beziers);
+
+      } else if (name === 'bikini_bottom') {
+        // Bikini Bottom World (Pineapple house & Jellyfish)
+        const beziers = [
+          // Pineapple House
+          { p0: { x: cx - 90, y: cy + 120 }, p1: { x: cx - 110, y: cy - 20 }, p2: { x: cx, y: cy - 90 }, color: '#f97316', width: 5 },
+          { p0: { x: cx, y: cy - 90 }, p1: { x: cx + 110, y: cy - 20 }, p2: { x: cx + 90, y: cy + 120 }, color: '#f97316', width: 5 },
+          // Green Pineapple Leaves
+          { p0: { x: cx, y: cy - 90 }, p1: { x: cx - 50, y: cy - 160 }, p2: { x: cx - 15, y: cy - 100 }, color: '#10b981', width: 5 },
+          { p0: { x: cx, y: cy - 90 }, p1: { x: cx + 50, y: cy - 160 }, p2: { x: cx + 15, y: cy - 100 }, color: '#10b981', width: 5 },
+          // Round Porthole Door & Window
+          { p0: { x: cx - 35, y: cy + 70 }, p1: { x: cx, y: cy + 25 }, p2: { x: cx + 35, y: cy + 70 }, color: '#06b6d4', width: 4 },
+          // Floating Jellyfish (Upper Right)
+          { p0: { x: cx + 140, y: cy - 100 }, p1: { x: cx + 180, y: cy - 140 }, p2: { x: cx + 220, y: cy - 100 }, color: '#ec4899', width: 4 },
+          { p0: { x: cx + 150, y: cy - 100 }, p1: { x: cx + 155, y: cy - 60 }, p2: { x: cx + 150, y: cy - 40 }, color: '#ec4899', width: 3 },
+          { p0: { x: cx + 180, y: cy - 100 }, p1: { x: cx + 185, y: cy - 55 }, p2: { x: cx + 180, y: cy - 35 }, color: '#ec4899', width: 3 },
+          { p0: { x: cx + 210, y: cy - 100 }, p1: { x: cx + 205, y: cy - 60 }, p2: { x: cx + 210, y: cy - 40 }, color: '#ec4899', width: 3 },
+          // Ocean Bubbles
+          { p0: { x: cx - 160, y: cy - 60 }, p1: { x: cx - 140, y: cy - 80 }, p2: { x: cx - 160, y: cy - 100 }, color: '#38bdf8', width: 2 },
+          { p0: { x: cx - 160, y: cy - 100 }, p1: { x: cx - 180, y: cy - 80 }, p2: { x: cx - 160, y: cy - 60 }, color: '#38bdf8', width: 2 },
+        ];
+        await drawBeziers(beziers);
+      }
+
+      setStatus('COMPLETED', 'badge-ready');
+    }
+
+    presetBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        executePreset(btn.getAttribute('data-preset'));
+      });
+    });
+
+    aiDrawBtn.addEventListener('click', () => {
+      const prompt = aiPromptInput.value.trim().toLowerCase();
+      if (!prompt) return;
+
+      if (prompt.includes('spongebob') || prompt.includes('sponge')) {
+        executePreset('spongebob');
+      } else if (prompt.includes('bikini') || prompt.includes('pineapple') || prompt.includes('bottom')) {
+        executePreset('bikini_bottom');
+      } else if (prompt.includes('rocket') || prompt.includes('ship') || prompt.includes('space')) {
+        executePreset('rocket');
+      } else {
+        executePreset('football');
+      }
+    });
+
+    // Public API hooks for Native Actuators and Automated Test Suites
+    window.setSpeedMode = setSpeedMode;
+    window.getSpeedMode = () => currentSpeedMode;
+    window.executePreset = executePreset;
+    window.getCanvasViewportBounds = function() {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      return {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        dpr: dpr,
+        window_width: window.innerWidth,
+        window_height: window.innerHeight,
+        screen_x: window.screenX,
+        screen_y: window.screenY
+      };
+    };
+
+    window.__telemetry = {
+      get strokeCount() { return strokeCounter; },
+      get pointCount() { return totalPoints; },
+      get speedMode() { return currentSpeedMode; },
+      get velocity() { return currentVelocity; },
+      get status() { return statusBadge.textContent; }
+    };
+  </script>
+</body>
+</html>

@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Antigravity-OS - Autonomous 3D Rocket Flight Game</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #030712;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    #ui-overlay {
+      position: absolute;
+      top: 20px;
+      left: 20px;
+      z-index: 100;
+      background: rgba(15, 23, 42, 0.85);
+      padding: 16px 22px;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      backdrop-filter: blur(12px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    }
+    .badge {
+      display: inline-block;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      color: white;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+      margin-bottom: 6px;
+    }
+    h1 { font-size: 18px; font-weight: 700; color: #f8fafc; margin-bottom: 4px; }
+    p { font-size: 13px; color: #94a3b8; }
+    .stats {
+      margin-top: 10px;
+      display: flex;
+      gap: 16px;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .stats span strong { color: #38bdf8; }
+    #controls-hint {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.8);
+      padding: 10px 24px;
+      border-radius: 20px;
+      border: 1px solid #334155;
+      font-size: 13px;
+      color: #cbd5e1;
+      backdrop-filter: blur(8px);
+      z-index: 100;
+      display: flex;
+      gap: 16px;
+    }
+    .key {
+      background: #334155;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: bold;
+      color: #f1f5f9;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+  <div id="ui-overlay">
+    <div class="badge">GPT-6 ASTRA WORKFLOW DEMO</div>
+    <h1>🚀 Antigravity-OS: 3D Rocket Space Flight</h1>
+    <p>Synthesized from 2D Canvas Sketch &middot; Real-Time WebGL</p>
+    <div class="stats">
+      <span>Speed: <strong id="speedVal">0</strong> km/s</span>
+      <span>Altitude: <strong id="altVal">100</strong> km</span>
+      <span>Score: <strong id="scoreVal">0</strong></span>
+    </div>
+  </div>
+
+  <div id="controls-hint">
+    <span><span class="key">W</span> / <span class="key">&uarr;</span> Thrust</span>
+    <span><span class="key">A</span> <span class="key">D</span> / <span class="key">&larr;</span> <span class="key">&rarr;</span> Steer & Roll</span>
+    <span><span class="key">SPACE</span> Fire Laser Cannon</span>
+  </div>
+
+  <script>
+    // 1. Scene & Renderer Setup
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x030712, 0.008);
+
+    const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    // 2. Dynamic Space Lighting
+    const ambientLight = new THREE.AmbientLight(0x334155, 1.2);
+    scene.add(ambientLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfff7ed, 2.5);
+    sunLight.position.set(20, 40, 20);
+    scene.add(sunLight);
+
+    const earthGlow = new THREE.PointLight(0x0ea5e9, 2.0, 50);
+    earthGlow.position.set(-10, -20, -10);
+    scene.add(earthGlow);
+
+    // 3. Build Procedural 3D Rocket Mesh (Matching 2D Sketch!)
+    const rocketGroup = new THREE.Group();
+    scene.add(rocketGroup);
+
+    // Rocket Materials
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      metalness: 0.3,
+      roughness: 0.2
+    });
+    const noseMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444, // Iconic Red Nose Cone
+      metalness: 0.2,
+      roughness: 0.3
+    });
+    const finMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444, // Red Fins
+      metalness: 0.2,
+      roughness: 0.3
+    });
+    const windowRimMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15, // Golden Porthole Rim from the user prompt!
+      metalness: 0.8,
+      roughness: 0.2
+    });
+    const windowGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8,
+      transmission: 0.6,
+      opacity: 1,
+      transparent: true,
+      roughness: 0.1,
+      ior: 1.5
+    });
+
+    // Fuselage Cylinder
+    const fuselageGeo = new THREE.CylinderGeometry(0.8, 0.8, 2.8, 32);
+    const fuselage = new THREE.Mesh(fuselageGeo, bodyMat);
+    fuselage.position.y = 1.4;
+    rocketGroup.add(fuselage);
+
+    // Nose Cone
+    const noseGeo = new THREE.ConeGeometry(0.8, 1.8, 32);
+    const nose = new THREE.Mesh(noseGeo, noseMat);
+    nose.position.y = 3.7;
+    rocketGroup.add(nose);
+
+    // Engine Bell (Nozzle)
+    const nozzleGeo = new THREE.CylinderGeometry(0.5, 0.7, 0.6, 24);
+    const nozzleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.9, roughness: 0.3 });
+    const nozzle = new THREE.Mesh(nozzleGeo, nozzleMat);
+    nozzle.position.y = -0.3;
+    rocketGroup.add(nozzle);
+
+    // Circular Porthole Window (The yellow circle from the 2D sketch!)
+    const rimGeo = new THREE.TorusGeometry(0.35, 0.06, 16, 32);
+    const rim = new THREE.Mesh(rimGeo, windowRimMat);
+    rim.position.set(0, 1.8, 0.81);
+    rocketGroup.add(rim);
+
+    const glassGeo = new THREE.CircleGeometry(0.35, 32);
+    const glass = new THREE.Mesh(glassGeo, windowGlassMat);
+    glass.position.set(0, 1.8, 0.82);
+    rocketGroup.add(glass);
+
+    // 3 Aerodynamic Fins
+    for (let i = 0; i < 3; i++) {
+      const finGroup = new THREE.Group();
+      const finShape = new THREE.Shape();
+      finShape.moveTo(0, 0);
+      finShape.lineTo(0.9, -0.2);
+      finShape.lineTo(0.9, 0.6);
+      finShape.lineTo(0, 1.4);
+      finShape.closePath();
+
+      const extrudeSettings = { depth: 0.06, bevelEnabled: false };
+      const finGeo = new THREE.ExtrudeGeometry(finShape, extrudeSettings);
+      const finMesh = new THREE.Mesh(finGeo, finMat);
+      finMesh.position.set(0.7, 0.1, -0.03);
+
+      finGroup.rotation.y = (i * Math.PI * 2) / 3;
+      finGroup.add(finMesh);
+      rocketGroup.add(finGroup);
+    }
+
+    // Scale & Orientation: Rocket flies along -Z
+    rocketGroup.scale.set(0.8, 0.8, 0.8);
+    rocketGroup.rotation.x = Math.PI / 2; // Point forward along -Z
+
+    // 4. Particle Thruster Exhaust System
+    const particleCount = 180;
+    const pGeo = new THREE.BufferGeometry();
+    const pPositions = new Float32Array(particleCount * 3);
+    const pVelocities = [];
+
+    for (let i = 0; i < particleCount; i++) {
+      pPositions[i * 3] = 0;
+      pPositions[i * 3 + 1] = 0;
+      pPositions[i * 3 + 2] = 0;
+      pVelocities.push({
+        x: (Math.random() - 0.5) * 0.1,
+        y: (Math.random() - 0.5) * 0.1,
+        z: Math.random() * 0.4 + 0.3,
+        life: Math.random()
+      });
+    }
+
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+    const pMat = new THREE.PointsMaterial({
+      size: 0.18,
+      color: 0xf97316,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      opacity: 0.85
+    });
+    const exhaustParticles = new THREE.Points(pGeo, pMat);
+    scene.add(exhaustParticles);
+
+    // 5. Starfield & Space Debris Environment
+    const starCount = 1200;
+    const starGeo = new THREE.BufferGeometry();
+    const starPos = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount * 3; i += 3) {
+      starPos[i] = (Math.random() - 0.5) * 200;
+      starPos[i + 1] = (Math.random() - 0.5) * 200;
+      starPos[i + 2] = (Math.random() - 0.5) * 400;
+    }
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    const starMat = new THREE.PointsMaterial({ size: 0.6, color: 0xffffff, transparent: true, opacity: 0.8 });
+    const starfield = new THREE.Points(starGeo, starMat);
+    scene.add(starfield);
+
+    // 6. Flying Flight Mechanics & Input Handlers
+    const keys = {};
+    window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+    let speed = 40.0;
+    let targetSpeed = 40.0;
+    let rollAngle = 0.0;
+    let score = 0;
+    let distance = 0;
+
+    const speedEl = document.getElementById('speedVal');
+    const altEl = document.getElementById('altVal');
+    const scoreEl = document.getElementById('scoreVal');
+
+    // 7. Main Game Loop (60 FPS)
+    let clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+
+      // Keyboard Controls
+      let steerX = 0;
+      let steerY = 0;
+
+      if (keys['KeyA'] || keys['ArrowLeft']) steerX -= 1;
+      if (keys['KeyD'] || keys['ArrowRight']) steerX += 1;
+      if (keys['KeyW'] || keys['ArrowUp']) targetSpeed = 90.0;
+      else targetSpeed = 40.0;
+      if (keys['KeyS'] || keys['ArrowDown']) steerY -= 1;
+
+      // Smooth Acceleration
+      speed += (targetSpeed - speed) * dt * 4.0;
+      distance += speed * dt * 0.1;
+      score += Math.round(speed * dt);
+
+      // Rocket Movement
+      rocketGroup.position.x += steerX * dt * 14.0;
+      rocketGroup.position.y += steerY * dt * 10.0;
+      rocketGroup.position.z -= speed * dt;
+
+      // Banking / Roll Tilt
+      const targetRoll = -steerX * 0.55;
+      rollAngle += (targetRoll - rollAngle) * dt * 8.0;
+      rocketGroup.rotation.z = rollAngle;
+      rocketGroup.rotation.y = -steerX * 0.2;
+
+      // Camera Follow (Smooth third-person chase view)
+      const cameraOffset = new THREE.Vector3(0, 2.2, 7.5);
+      camera.position.x += (rocketGroup.position.x + cameraOffset.x - camera.position.x) * 0.1;
+      camera.position.y += (rocketGroup.position.y + cameraOffset.y - camera.position.y) * 0.1;
+      camera.position.z = rocketGroup.position.z + cameraOffset.z;
+      camera.lookAt(rocketGroup.position.x, rocketGroup.position.y + 0.5, rocketGroup.position.z - 5);
+
+      // Update Particle Thruster
+      const positions = exhaustParticles.geometry.attributes.position.array;
+      const nozzleWorld = new THREE.Vector3(0, -0.6, 0);
+      nozzleWorld.applyMatrix4(rocketGroup.matrixWorld);
+
+      for (let i = 0; i < particleCount; i++) {
+        const vel = pVelocities[i];
+        vel.life -= dt * 2.5;
+
+        if (vel.life <= 0) {
+          positions[i * 3] = nozzleWorld.x;
+          positions[i * 3 + 1] = nozzleWorld.y;
+          positions[i * 3 + 2] = nozzleWorld.z;
+          vel.life = 1.0;
+          vel.x = (Math.random() - 0.5) * 0.3;
+          vel.y = (Math.random() - 0.5) * 0.3;
+          vel.z = (Math.random() * 0.6 + 0.6) * (speed / 30.0);
+        } else {
+          positions[i * 3] += vel.x;
+          positions[i * 3 + 1] += vel.y;
+          positions[i * 3 + 2] += vel.z;
+        }
+      }
+      exhaustParticles.geometry.attributes.position.needsUpdate = true;
+
+      // Wrap starfield around rocket
+      if (starfield.position.z - rocketGroup.position.z > 100) {
+        starfield.position.z = rocketGroup.position.z - 100;
+      }
+
+      // Update HUD Telemetry
+      speedEl.textContent = Math.round(speed);
+      altEl.textContent = Math.round(100 + distance);
+      scoreEl.textContent = score;
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
