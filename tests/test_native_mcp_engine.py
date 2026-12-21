@@ -19,10 +19,12 @@ from unittest.mock import MagicMock, patch
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC_DIR = os.path.join(PROJECT_ROOT, "src")
 PLUGIN_DIR = os.path.join(PROJECT_ROOT, "plugin", "server")
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-import mcp.server as src_mcp
+from src.mcp import server as src_mcp
 import plugin.server.mcp_server as plugin_mcp
 from actuation.cdp_actuator import CDPActuator
 from perception.unified_sensor import UnifiedSensor, get_sensor
@@ -287,7 +289,14 @@ class TestLockstepParity(unittest.TestCase):
             self.assertEqual(f1.read(), f2.read(), "src/actuation/cdp_actuator.py != plugin/server/cdp_actuator.py")
 
     def test_04_mcp_json_schemas(self):
-        schema_dir = "/Users/USER/.gemini/antigravity/mcp/antigravity-os"
+        schema_dir = os.environ.get("ANTIGRAVITY_SCHEMA_DIR", os.path.expanduser(
+            "~/.gemini/antigravity/mcp/antigravity-os"))
+        if "ANTIGRAVITY_SCHEMA_DIR" not in os.environ:
+            legacy = os.path.join(schema_dir, ".legacy_schemas")
+            if not os.path.isdir(schema_dir):
+                self.skipTest("Optional Antigravity client schema directory is not installed")
+            if not os.path.exists(os.path.join(schema_dir, "antigravity_launch_browser.json")) and os.path.isdir(legacy):
+                schema_dir = legacy
         launch_json = os.path.join(schema_dir, "antigravity_launch_browser.json")
         actuate_json = os.path.join(schema_dir, "antigravity_browser_actuate.json")
 
