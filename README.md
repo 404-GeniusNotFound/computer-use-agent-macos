@@ -4,11 +4,11 @@ Tell your Mac what to do in plain words, and it does it: it opens the app, moves
 
 ![Animation: on a Mac, the agent plays a song in Spotify, records a video, sends a WhatsApp message, and opens a hotel booking in Chrome.](docs/media/demo.svg)
 
-*Drawn from tasks the agent has done, with made-up names. You can speak or type a task.*
+*Drawn from tasks the agent has done, with made-up names. The voice panel handles simple commands today; give longer tasks through an AI app that supports MCP.*
 
 ## Things you can ask
 
-Speak to the small floating voice panel (`src/hud/`, built with `bin/build_hud.sh`), or type in any AI app that supports MCP.
+Give these to any AI app that supports MCP, by typing or dictating. The small floating voice panel (`src/hud/`, built with `bin/build_hud.sh`) handles simple commands on its own, such as "click Save" or "play this song on Spotify".
 
 | Say this | What it does |
 |---|---|
@@ -18,6 +18,10 @@ Speak to the small floating voice panel (`src/hud/`, built with `bin/build_hud.s
 | "Book a hotel for Saturday" | Searches in Chrome, picks a hotel and opens the booking |
 
 Photo Booth has a saved shortcut. For the rest, the AI model reads the screen and works out the clicks with the same 16 tools, so results can vary with the model you connect and the app you use.
+
+## Runs on a Gemini subscription
+
+I built and ran this on my Google AI Pro subscription, through Google Antigravity. There was no separate API key and no extra cost per task. The voice panel uses Apple's speech recognition by default.
 
 ## How it works
 
