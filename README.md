@@ -1,19 +1,46 @@
 # Computer-use agent for macOS
 
-An MCP server that lets an AI agent use a Mac the way a person does: it looks at the screen, works out what is on it, then moves the mouse, clicks and types, and checks that the screen changed the way it expected.
+Tell your Mac what to do in plain words, and it does it: it opens the app, moves the mouse, clicks, types, and checks the screen to see that it worked.
 
-It is a personal project. It was built and tested on macOS with Chrome, Google Slides, and native apps. It is not affiliated with Google or any AI lab; "Antigravity" in the code and file names is the name this project started under.
+![Animation: on a Mac, the agent plays a song in Spotify, records a video, sends a WhatsApp message, and opens a hotel booking in Chrome.](docs/media/demo.svg)
 
-## What it can do
+*Drawn from tasks the agent has done, with made-up names. You give it tasks from an AI app that supports MCP.*
 
-- **See the screen three ways:** the macOS accessibility tree (`AXUIElement`), the browser DOM over the Chrome DevTools Protocol, and screenshots.
-- **Act:** clicks, typing and drags through native macOS events, with human-paced mouse movement.
-- **Work in the background:** it can drive Chrome over the DevTools Protocol without moving your cursor. It built a three-slide Google Slides deck in under five minutes this way.
-- **Check its own work:** after an action it looks at the screen again to see whether the action worked, before moving on.
-- **Stay in bounds:** clicks are kept inside the target window, and a task can be aborted part-way through.
-- **Remember layouts:** a small spatial memory of where things were on a screen.
+## Things you can ask
 
-The server exposes 16 tools, for example `antigravity_sensor`, `antigravity_actuator`, `antigravity_ground_and_click`, `antigravity_browser_actuate`, `antigravity_native_app_actuate`, `antigravity_capture_screen`, `antigravity_inspect_ui` and `antigravity_run_playbook`. The full list with schemas is in `src/mcp/server.py`.
+| Say this | What it does |
+|---|---|
+| "Open Spotify and play this song" | Opens Spotify, searches for the song and presses play |
+| "Record a video of me" | Opens Photo Booth and presses record |
+| "Text Asha on WhatsApp: I'll reach by 6" | Opens the right chat, types the message and sends it |
+| "Book a hotel for Saturday" | Searches in Chrome, picks a hotel and opens the booking |
+
+Photo Booth has a saved shortcut. For the rest, the AI model reads the screen and works out the clicks with the same 16 tools, so results can vary with the model you connect and the app you use.
+
+## How it works
+
+1. **Look.** It reads the screen in up to three ways: the macOS accessibility tree, the page structure in Chrome, and screenshots.
+2. **Mark.** It puts a numbered box on each button and field it finds, so the model can say "click 2" instead of guessing a position.
+3. **Act.** It moves the mouse, clicks and types, or controls Chrome in the background without touching your cursor.
+4. **Check.** It looks again after each action. If the screen did not change as expected, it tries another way.
+
+Clicks stay inside the window it is working in, and you can stop a task part-way through. It also remembers where things were on a screen, to find them faster next time.
+
+## The 16 tools
+
+| Job | Tools (each starts with `antigravity_`) |
+|---|---|
+| Look | `sensor`, `capture_screen`, `inspect_ui` |
+| Click and type | `actuator`, `ground_and_click`, `mouse_actuate`, `pipeline_actuate`, `native_app_actuate` |
+| Open and use apps | `launch_app`, `launch_browser`, `browser_actuate`, `web_bridge` |
+| Draw | `draw_canvas` |
+| Remember | `spatial_memory`, `run_playbook`, `view_playbook` |
+
+"Antigravity" is the name this project started under. It is a personal project and is not affiliated with Google or any AI lab.
+
+## A LangGraph agent built on these tools
+
+[langgraph-mac-agent](https://github.com/404-GeniusNotFound/langgraph-mac-agent) uses this server to run browser tasks as a graph of checked steps. It adds approval before risky clicks, a knowledge graph and Temporal workflows.
 
 ## How it fits together
 
