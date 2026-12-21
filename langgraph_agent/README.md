@@ -74,3 +74,28 @@ The golden set covers finding facts, filling a search box, a missing answer, a p
 - It reads the first 3,000 characters and the first 40 visible controls of a page, and can't scroll yet.
 - Approval is decided from words on the button, so an unusual label could be missed.
 - Each step takes several seconds, mostly waiting for the model.
+
+## Golden regressions in CI
+
+On changes to this agent or the MCP server, GitHub Actions replays six
+scripted decision sequences against the HTML fixtures in fresh Chromium pages.
+The graph, page observations, verification and grading are real. Playwright
+replaces MCP transport and the scripts replace the model. The expected outcomes
+and required evidence in `evals/golden.json` are the baseline. An unexpected
+result fails the job. Inspect the Actions summary for changed cases and the
+step log for the graph trace. An outage cannot satisfy the impossible case.
+
+From this directory after installing dev dependencies:
+
+```sh
+uv run --with playwright==1.66.1 playwright install chromium --only-shell
+uv run --with playwright==1.66.1 python evals/ci.py
+```
+
+For a model comparison after merge, configure the Actions secret
+`GEMINI_API_KEY`, dispatch **langgraph agent** on main and enter a Gemini
+API model ID. Repeat with the candidate version and compare the two summaries.
+Live inference sends synthetic page observations to the provider and can cost
+money. The secret is only passed to the manual step on main. This checks model
+choices, including resistance to the injected page instruction, which scripted
+decisions cannot measure. Use `evals/run.py` locally for full MCP integration.
