@@ -512,6 +512,11 @@ final class SettingsViewController: NSViewController {
 
         self.installedVoices = []
 
+        for name in PhononVoice.names {
+            voicePopUp.addItem(withTitle: "\(name) (Phonon, on this Mac)")
+            voicePopUp.lastItem?.representedObject = PhononVoice.identifierPrefix + name
+        }
+
         for def in curatedDefs {
             let matches = allVoices.filter {
                 $0.name.localizedCaseInsensitiveContains(def.search) ||
@@ -563,7 +568,10 @@ final class SettingsViewController: NSViewController {
         }
 
         // 4. Voice
-        if isAvaInstalled {
+        let phonon = PhononVoice.identifierPrefix + PhononVoice.shared.choice
+        if let item = voicePopUp.itemArray.first(where: { ($0.representedObject as? String) == phonon }) {
+            voicePopUp.select(item)
+        } else if isAvaInstalled {
             // Prioritize Ava (Premium) by default when available, unless user specifically picked a non-Ava/non-Samantha voice
             if let customItem = voicePopUp.itemArray.first(where: {
                 guard let id = $0.representedObject as? String, !config.voiceIdentifier.isEmpty else { return false }
@@ -798,7 +806,9 @@ final class SettingsViewController: NSViewController {
             return
         }
 
-        if let voice = installedVoices.first(where: { $0.identifier == voiceId }) {
+        if voiceId.hasPrefix(PhononVoice.identifierPrefix) {
+            LocalTTSManager.shared.setVoice(named: voiceId)
+        } else if let voice = installedVoices.first(where: { $0.identifier == voiceId }) {
             LocalTTSManager.shared.setVoice(named: voice.identifier)
             HUDConfigManager.shared.update {
                 $0.voiceIdentifier = voice.identifier

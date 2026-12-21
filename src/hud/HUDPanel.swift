@@ -997,6 +997,7 @@ final class LocalTTSManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerD
         }
         super.init()
         synthesizer.delegate = self
+        PhononVoice.shared.onFinish = { [weak self] in self?.onDidFinishSpeaking?() }
 
         NotificationCenter.default.addObserver(
             self,
@@ -1024,6 +1025,12 @@ final class LocalTTSManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerD
     func setVoice(named: String, syncConfig: Bool) -> Bool {
         let cleanQuery = named.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanQuery.isEmpty else { return false }
+
+        if let phonon = PhononVoice.name(for: cleanQuery) {
+            PhononVoice.shared.choice = phonon
+            PhononVoice.shared.start()
+            return true
+        }
 
         let allVoices = AVSpeechSynthesisVoice.speechVoices()
 
@@ -1060,6 +1067,7 @@ final class LocalTTSManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerD
         self.selectedVoiceName = voice.name
         UserDefaults.standard.set(voice.identifier, forKey: LocalTTSManager.voiceDefaultsKey)
         if syncConfig {
+            PhononVoice.shared.choice = ""
             HUDConfigManager.shared.update {
                 $0.voiceIdentifier = voice.identifier
                 $0.voiceName = voice.name
@@ -1071,6 +1079,7 @@ final class LocalTTSManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerD
         if interrupt && synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
+        if PhononVoice.shared.speak(text) { return }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(identifier: selectedVoiceIdentifier) ?? AVSpeechSynthesisVoice(language: "en-US")
         utterance.rate = 0.50
@@ -1080,6 +1089,7 @@ final class LocalTTSManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerD
     }
 
     func stop() {
+        PhononVoice.shared.stop()
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -1596,7 +1606,8 @@ class HUDLocalServer {
         do {
             let params = NWParameters.tcp
             guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-            let listener = try NWListener(using: params, on: nwPort)
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)  // this Mac only
+            let listener = try NWListener(using: params)
             listener.newConnectionHandler = { [weak self] connection in
                 self?.handleConnection(connection)
             }
@@ -1676,8 +1687,9 @@ class HUDLocalServer {
             if let voiceName = bodyData["voice"] as? String {
                 let success = LocalTTSManager.shared.setVoice(named: voiceName)
                 if success {
-                    let currentVoice = LocalTTSManager.shared.selectedVoiceName
-                    let currentId = LocalTTSManager.shared.selectedVoiceIdentifier
+                    let phonon = PhononVoice.shared.choice
+                    let currentVoice = phonon.isEmpty ? LocalTTSManager.shared.selectedVoiceName : phonon
+                    let currentId = phonon.isEmpty ? LocalTTSManager.shared.selectedVoiceIdentifier : PhononVoice.identifierPrefix + phonon
                     return httpResponse(code: 200, body: "{\"status\":\"ok\",\"voice\":\"\(currentVoice)\",\"identifier\":\"\(currentId)\"}")
                 } else {
                     return httpResponse(code: 400, body: "{\"error\":\"voice_not_found\",\"message\":\"Voice '\(voiceName)' could not be resolved\"}")
@@ -1724,6 +1736,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var server: HUDLocalServer!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        PhononVoice.shared.start()
         // Run as accessory (no dock icon, never steals main focus)
         NSApp.setActivationPolicy(.accessory)
 
@@ -1733,7 +1746,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         panel.orderOut(nil)
 
         server = HUDLocalServer(panel: panel)
-        server.start(port: 8767)
+        server.start(port: UInt16(ProcessInfo.processInfo.environment["HUD_PORT"] ?? "") ?? 8767)
 
         // Integrate Menu Bar Status Item
         HUDStatusItem.shared.setup(panel: panel, onTriggerVoice: { [weak self] in
@@ -2045,6 +2058,11 @@ func runSelfTests() -> Int32 {
 
     // Restore original voice
     _ = tts.setVoice(named: originalVoice)
+
+    // Phonon voices are chosen by name, and choosing an Apple voice turns Phonon off
+    assert(tts.setVoice(named: "phonon:Russell") && PhononVoice.shared.choice == "Russell", "FAIL: Phonon voice must be selectable")
+    _ = tts.setVoice(named: originalVoice)
+    assert(PhononVoice.shared.choice.isEmpty, "FAIL: an Apple voice must turn Phonon off")
 
     // Verify system sound cues
     assert(NSSound(named: "Tink") != nil, "FAIL: NSSound(named: 'Tink') must exist")

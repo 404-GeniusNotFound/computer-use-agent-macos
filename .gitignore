@@ -5,3 +5,4 @@ __pycache__/
 node_modules/
 bin/AntigravityHUD
 bin/antigravity_cursor
+bin/VoicePanel.app/

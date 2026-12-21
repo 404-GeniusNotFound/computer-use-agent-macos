@@ -1538,51 +1538,54 @@ class ChromeBridgeDaemon:
         """
         q = text.lower().strip()
 
+        def said(words):  # whole words only: "hi" is not in "this", "tab" is not in "table"
+            return any(re.search(rf"\b{re.escape(w)}\b", q) for w in words)
+
         # 1. Conversational Directives & Social Interactions
-        if any(w in q for w in ["hello", "hi", "hey", "greetings", "good morning", "good afternoon", "good evening"]):
+        if said(["hello", "hi", "hey", "greetings", "good morning", "good afternoon", "good evening"]):
             return "Greetings. Antigravity AI Droid companion is online and listening. All sensory channels active."
-        if any(w in q for w in ["thank", "thanks", "appreciate", "good job", "well done", "awesome"]):
+        if said(["thank", "thanks", "appreciate", "good job", "well done", "awesome"]):
             return "You're welcome. Standing by to assist with workspace navigation, computer use, and second-brain queries."
-        if any(w in q for w in ["how are you", "how are you doing", "how's it going"]):
+        if said(["how are you", "how are you doing", "how's it going"]):
             return "Running at peak operational efficiency. Neural cores are cool and local perceptual buses are synchronized."
-        if any(w in q for w in ["bye", "goodbye", "see you", "farewell", "sleep", "rest"]):
+        if said(["bye", "goodbye", "see you", "farewell", "sleep", "rest"]):
             return "Standing by in low-power idle mode. Click the red button or hold Space anytime you wish to converse."
 
         # 2. Computer Use & Browser Operations
-        if any(w in q for w in ["browser", "chrome", "tab", "web"]):
+        if said(["browser", "chrome", "tab", "web"]):
             return "Chrome companion bridge is active on port 8765. I can inspect active DOM nodes, execute script telemetry, and actuate browser elements."
-        if any(w in q for w in ["click", "mouse", "actuate", "press"]):
+        if said(["click", "mouse", "actuate", "press"]):
             return "Local actuation engine is primed. I can target DOM selectors and actuate interactive page elements seamlessly."
-        if any(w in q for w in ["inspect", "dom", "element", "selector"]):
+        if said(["inspect", "dom", "element", "selector"]):
             return "DOM inspection subsystem stands ready. Telemetry can extract live page structure with zero cloud latency."
-        if any(w in q for w in ["screenshot", "capture", "screen", "viewport", "vision"]):
+        if said(["screenshot", "capture", "screen", "viewport", "vision"]):
             return "Spatial screen perception pipeline is initialized. Ready to grab viewports and analyze UI geometry."
-        if any(w in q for w in ["navigate", "open url", "go to", "open page"]):
+        if said(["navigate", "open url", "go to", "open page"]):
             return "Browser navigation conduit is operational. Provide a destination URL or DOM target to proceed."
 
         # 3. System Diagnostics, Health & Audio Telemetry
-        if any(w in q for w in ["status", "system", "diagnostics", "health", "telemetry"]):
+        if said(["status", "system", "diagnostics", "health", "telemetry"]):
             return "All systems operational. Visor LED arrays, mechanical neck servos, and local neural pipelines are functioning nominally."
-        if any(w in q for w in ["mic", "microphone", "audio", "dsp", "sound", "volume", "speech"]):
+        if said(["mic", "microphone", "audio", "dsp", "sound", "volume", "speech"]):
             return "Web Audio DSP is running with high-resolution FFT analysis. Visualizer and mouth bars are responding in real time."
-        if any(w in q for w in ["memory", "brain", "constellation", "notes", "canvas", "knowledge"]):
+        if said(["memory", "brain", "constellation", "notes", "canvas", "knowledge"]):
             return "Second-brain constellation holds multi-category knowledge nodes. Nucleus core is pulsating and ready for semantic navigation."
-        if any(w in q for w in ["network", "port", "bridge", "daemon", "server"]):
+        if said(["network", "port", "bridge", "daemon", "server"]):
             return "Local dual-transport WebSocket and HTTP bridge daemon is active on 127.0.0.1:8765."
 
         # 4. Identity & Core Capabilities
-        if any(w in q for w in ["who are you", "what are you", "identify", "your name"]):
+        if said(["who are you", "what are you", "identify", "your name"]):
             return "I am the Antigravity AI Droid, an autonomous cybernetic desktop companion powered by local neural actuation."
-        if any(w in q for w in ["help", "what can you do", "commands", "capabilities", "features"]):
+        if said(["help", "what can you do", "commands", "capabilities", "features"]):
             return "I can monitor workspace activities, process live voice directives, inspect browser context, and navigate your second-brain knowledge graph."
-        if any(w in q for w in ["time", "clock", "date"]):
+        if said(["time", "clock", "date"]):
             current_time = time.strftime("%I:%M %p")
             current_date = time.strftime("%A, %B %d")
             return f"Current local time is {current_time} on {current_date}. Temporal synchronization verified."
 
         # 5. General Query / Fallback Directive
         clean_text = text.strip().rstrip(".?!")
-        return f"Directive received: {clean_text}. Neural core synchronized and standing by for further instructions."
+        return f"I heard: {clean_text}. I can't do that by voice yet."
 
     def process_brain_query(
         self,

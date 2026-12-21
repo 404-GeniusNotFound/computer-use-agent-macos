@@ -55,6 +55,14 @@ mkdir -p "$WORKSPACE_ROOT/bin"
 
 chmod +x "$OUTPUT_BIN"
 
+# A small app around the panel, so macOS can ask for the microphone and speech recognition
+APP="$WORKSPACE_ROOT/bin/VoicePanel.app"
+mkdir -p "$APP/Contents/MacOS"
+cp "$WORKSPACE_ROOT/src/hud/Info.plist" "$APP/Contents/Info.plist"
+cp "$OUTPUT_BIN" "$APP/Contents/MacOS/VoicePanel"
+codesign --force --sign - "$APP" 2>/dev/null
+echo "Open it with: open bin/VoicePanel.app"
+
 echo "=================================================="
 echo " BUILD SUCCEEDED: $OUTPUT_BIN"
 echo "=================================================="

@@ -8,7 +8,7 @@ Tell your Mac what to do in plain words, and it does it: it opens the app, moves
 
 ## Things you can ask
 
-Give these to any AI app that supports MCP, by typing or dictating. The small floating voice panel (`src/hud/`, built with `bin/build_hud.sh`) handles simple commands on its own, such as "click Save" or "play this song on Spotify".
+Give these to any AI app that supports MCP, by typing or dictating. The small floating voice panel (`src/hud/`, built with `bin/build_hud.sh`) handles simple commands on its own, such as "click Save" or "play this song on Spotify". It talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
 
 | Say this | What it does |
 |---|---|
@@ -97,6 +97,18 @@ Add the server to an MCP client:
 ```
 
 Some tests need a live desktop and Chrome and will skip or fail on a machine without them.
+
+### The voice panel
+
+Needs the Swift compiler (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/).
+
+```bash
+bash bin/build_hud.sh
+python3 plugin/server/bridge_daemon.py &   # carries out what you say
+open bin/VoicePanel.app
+```
+
+macOS asks for the microphone and speech recognition the first time. The Phonon 31M voice (about 200 MB) downloads once and then runs on the CPU. Pick Juniper, Russell or an Apple voice in the panel's settings. If Phonon is not available, the panel uses an Apple voice.
 
 ## Safety and security
 
