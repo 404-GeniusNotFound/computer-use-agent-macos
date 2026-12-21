@@ -813,6 +813,16 @@ TOOL_DEFINITIONS = [
                     "type": "string",
                     "description": "Optional element query, role, or title filter"
                 },
+                "max_elements": {
+                    "type": "integer",
+                    "default": 25,
+                    "description": "Most controls to list (up to 300)"
+                },
+                "max_depth": {
+                    "type": "integer",
+                    "default": 8,
+                    "description": "How deep to look inside the window (up to 40)"
+                },
                 "window_jail": {
                     "type": "object",
                     "description": "Bounding CGRect {x, y, w, h} strictly jailing inspection inside window bounds"
@@ -1492,7 +1502,9 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if mode in ("accessibility", "all") and get_daemon_client is not None:
             try:
                 client = get_daemon_client()
-                som_res = client.inspect_som(app_name=app_name, max_depth=8, max_elements=25)
+                limit = max(1, min(300, int(arguments.get("max_elements", 25))))
+                depth = max(1, min(40, int(arguments.get("max_depth", 8))))
+                som_res = client.inspect_som(app_name=app_name, max_depth=depth, max_elements=limit)
                 if som_res.get("ok"):
                     marks = som_res.get("marks", [])
                     if query:
@@ -1500,7 +1512,7 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                         marks = [m for m in marks if q_low in m.get("title", "").lower() or q_low in m.get("role", "").lower()]
                     marks_lines = [
                         f"  {m['mark']} {m['role']} '{m['title']}' bounds={m['bounds']} center={m['center']}"
-                        for m in marks[:25]
+                        for m in marks[:limit]
                     ]
                     marks_formatted = "\n".join(marks_lines) if marks_lines else "  (no marks matched query)"
                     return {
@@ -1515,7 +1527,8 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                                     f"- Marks:\n{marks_formatted}"
                                 )
                             }
-                        ]
+                        ],
+                        "structuredContent": {"window_title": som_res.get("window_title") or "", "marks": marks}
                     }
             except Exception:
                 pass

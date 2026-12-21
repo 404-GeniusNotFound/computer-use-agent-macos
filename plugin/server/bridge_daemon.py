@@ -720,6 +720,7 @@ class ChromeBridgeDaemon:
         self.latest_dom: List[Dict[str, Any]] = []
         self.start_time = time.time()
         self.abort_event = threading.Event()
+        self.voice_agent = None
         self.actuator = FastActuator() if FastActuator is not None else None
         if self.actuator is not None:
             try:
@@ -1639,6 +1640,26 @@ class ChromeBridgeDaemon:
         window_bounds = payload.get("window_bounds") or payload.get("window_jail")
         expected_frame_id = payload.get("frameId") if payload.get("frameId") is not None else payload.get("expected_frame_id", payload.get("frame_id"))
 
+        # 0. A task or a question in progress: this is an answer, or a request to stop
+        agent = self.voice_agent
+        stop = bool(re.fullmatch(r"(please )?(stop|cancel|abort|never mind)( it| that| now| please)?[.!]?", lower_q))
+        busy = agent is not None and agent.busy()
+        if stop or busy:
+            if stop:
+                reply = "" if busy else "Nothing is running."
+                if busy:
+                    agent.stop()  # it says "Okay, I stopped" itself
+            elif agent.waiting:
+                agent.answer(q)
+                reply = ""  # the agent speaks for itself once it has heard the answer
+            else:
+                reply = "I'm still on the last task. Say stop if you want me to leave it."
+            return {"ok": True, "intent": "agent_reply", "spoken_response": reply,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+
+        # Anything with more than one part goes to Gemini, not to the single-command rules below
+        several = bool(re.search(r"\b(and|then)\b", lower_q))
+
         # 1. Click / Actuation Intent
         click_match = re.search(
             r"^(?:please\s+)?(?:click|press|tap|select|hit)\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+button|\s+link|\s+tab)?$",
@@ -1647,7 +1668,7 @@ class ChromeBridgeDaemon:
         )
         is_click = bool(click_match) or any(lower_q.startswith(w + " ") for w in ["click", "press", "tap", "select", "hit"])
 
-        if is_click:
+        if is_click and not several:
             target = click_match.group(1).strip().strip('\'"') if click_match else re.sub(r"^(?:click|press|tap|select|hit)\\s+(?:on\\s+)?(?:the\\s+)?", "", q, flags=re.IGNORECASE).strip().strip('\'"')
             
             grounding_result = None
@@ -1689,7 +1710,7 @@ class ChromeBridgeDaemon:
 
         # 2. Navigation Intent
         nav_match = re.search(r"^(?:navigate\s+to|go\s+to|open\s+url|open\s+page)\s+(.+)$", q, re.IGNORECASE)
-        if nav_match:
+        if nav_match and not several and re.fullmatch(r"\S+\.\S+", nav_match.group(1).strip()):
             url = nav_match.group(1).strip()
             if not url.startswith("http://") and not url.startswith("https://"):
                 url = "https://" + url
@@ -1748,7 +1769,9 @@ class ChromeBridgeDaemon:
 
         # 6. Spotify / Music Playback Intent
         spotify_match = re.search(r"^(?:please\s+)?play\s+(.+?)(?:\s+(?:from|on|in)\s+spotify)?$", q, re.IGNORECASE)
-        if ("spotify" in lower_q and "play" in lower_q) or (spotify_match and "song" in lower_q):
+        has_spotify = any(os.path.exists(os.path.expanduser(p)) for p in ("/Applications/Spotify.app", "~/Applications/Spotify.app"))
+        if (has_spotify or self.voice_agent_for(payload) is None) and (
+                ("spotify" in lower_q and "play" in lower_q) or (spotify_match and "song" in lower_q)):
             raw_target = spotify_match.group(1).strip() if spotify_match else q
             clean_query = re.sub(r"\b(?:play|from spotify|on spotify|in spotify|spotify|song|track|music)\b", "", raw_target, flags=re.IGNORECASE).strip()
             if not clean_query:
@@ -1786,8 +1809,12 @@ class ChromeBridgeDaemon:
         if not os.environ.get('ANTIGRAVITY_TESTING') and not payload.get('test_mode', False) and not payload.get('dry_run', False) and os.environ.get('ANTIGRAVITY_ENABLE_CHAT_INJECTION') == '1':
             injected = self._inject_prompt_to_antigravity(q, auto_send=False)
 
+        agent = None if injected else self.voice_agent_for(payload)
         if injected:
             spoken_response = f"Submitted: {q[:35]}"
+        elif agent is not None and agent.start(q):
+            return {"ok": True, "intent": "agent_task", "spoken_response": "On it.",
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
         else:
             spoken_response = self._synthesize_droid_response(q)
 
@@ -1799,6 +1826,29 @@ class ChromeBridgeDaemon:
             "spoken_response": spoken_response,
             "latency_ms": round(latency_ms, 2)
         }
+
+    def voice_agent_for(self, payload: Dict[str, Any]):
+        """The Gemini agent that does spoken tasks, or None in tests or when `agy` is not installed."""
+        if os.environ.get("ANTIGRAVITY_TESTING") or payload.get("test_mode") or payload.get("dry_run"):
+            return None
+        if self.voice_agent is None:
+            folder = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "agent"))
+            if folder not in sys.path:
+                sys.path.insert(0, folder)
+            try:
+                import voice_agent
+            except ImportError as e:
+                logger.debug(f"Voice agent unavailable: {e}")
+                return None
+            agent = voice_agent.VoiceAgent(
+                say=lambda text: voice_agent.panel("/speak", text=text),
+                ask=lambda text: voice_agent.panel("/ask", text=text),
+                log=lambda line: print(line, flush=True))
+            if not agent.brain.available():
+                return None
+            self.voice_agent = agent
+            threading.Thread(target=agent.brain.start, daemon=True).start()  # warm Gemini up for the first task
+        return self.voice_agent
 
     def get_hud_status(self) -> Dict[str, Any]:
         """Reports daemon, Chrome bridge, and active window state for HUD."""
@@ -1874,6 +1924,8 @@ class ChromeBridgeDaemon:
         t0 = time.perf_counter()
         if hasattr(self, "abort_event"):
             self.abort_event.set()
+        if self.voice_agent is not None and self.voice_agent.busy():
+            self.voice_agent.stop()
 
         cleared_modifiers = []
         try:

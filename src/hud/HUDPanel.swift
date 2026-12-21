@@ -650,6 +650,12 @@ class CrimsonStopView: NSView {
 
 class BridgeIPCClient {
     static let shared = BridgeIPCClient()
+
+    /// BRIDGE_PORT points a second panel at a second bridge, for testing.
+    private func address(_ text: String) -> URL? {
+        guard let port = ProcessInfo.processInfo.environment["BRIDGE_PORT"] else { return URL(string: text) }
+        return URL(string: text.replacingOccurrences(of: ":8765/", with: ":\(port)/"))
+    }
     private let session = URLSession(configuration: .ephemeral)
 
     func postTranscript(transcript: String, isFinal: Bool, completion: ((Bool, String?) -> Void)? = nil) {
@@ -667,7 +673,7 @@ class BridgeIPCClient {
             "timestamp": Date().timeIntervalSince1970
         ]
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
-              let url = URL(string: urlString) else {
+              let url = address(urlString) else {
             completion?(false, nil)
             return
         }
@@ -705,7 +711,7 @@ class BridgeIPCClient {
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return }
 
         for urlString in endpoints {
-            guard let url = URL(string: urlString) else { continue }
+            guard let url = address(urlString) else { continue }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -747,6 +753,9 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     var vadSilenceThreshold: TimeInterval = 2.0
 
     var currentSpeechEngine: String = "apple_on_device"
+
+    /// True after the agent has asked something, so that a one-word "yes" or "no" is accepted.
+    var expectsAnswer = false
 
     override init() {
         super.init()
@@ -793,7 +802,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         }
         // Minimum word count filter: single phantom syllables are rejected
         let words = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-        guard words.count >= SpeechRecognizerManager.minDirectiveWordCount else {
+        guard words.count >= (expectsAnswer ? 1 : SpeechRecognizerManager.minDirectiveWordCount) else {
             return false
         }
         return true
@@ -1597,6 +1606,7 @@ class HUDPanel: NSPanel {
 class HUDLocalServer {
     private var listener: NWListener?
     weak var panel: HUDPanel?
+    var onAsk: ((String) -> Void)?
 
     init(panel: HUDPanel?) {
         self.panel = panel
@@ -1683,6 +1693,11 @@ class HUDLocalServer {
                 }
                 return httpResponse(code: 200, body: "{\"status\":\"ok\",\"spoken\":\"\(text)\"}")
             }
+        } else if method == "POST" && path == "/ask" {
+            if let text = bodyData["text"] as? String {
+                DispatchQueue.main.async { [weak self] in self?.onAsk?(text) }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+            }
         } else if method == "POST" && path == "/voice" {
             if let voiceName = bodyData["voice"] as? String {
                 let success = LocalTTSManager.shared.setVoice(named: voiceName)
@@ -1746,6 +1761,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         panel.orderOut(nil)
 
         server = HUDLocalServer(panel: panel)
+        server.onAsk = { [weak self] question in self?.askAndListen(question) }
         server.start(port: UInt16(ProcessInfo.processInfo.environment["HUD_PORT"] ?? "") ?? 8767)
 
         // Integrate Menu Bar Status Item
@@ -1783,6 +1799,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         GlobalHotkeyManager.shared.onEscapePressed = { [weak self] in
             guard let self = self else { return }
             // Pressing Escape aborts and fades out
+            self.listenAfterSpeaking = false
+            SpeechRecognizerManager.shared.expectsAnswer = false
             self.panel.triggerEmergencyAbort()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.panel.dismiss(animated: true)
@@ -1852,9 +1870,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var listenAfterSpeaking = false
+
+    /// Speak a question from the agent, then open the microphone once for the answer.
+    private func askAndListen(_ question: String) {
+        let ask = { [weak self] in
+            guard let self = self else { return }
+            self.panel.transitionTo(state: .actuating(action: question))
+            SpeechRecognizerManager.shared.expectsAnswer = true
+            self.listenAfterSpeaking = true
+            LocalTTSManager.shared.speak(question)
+        }
+        if panel.isVisible { ask() } else { panel.summon(animated: true, completion: ask) }
+    }
+
     private func setupConversationalMode() {
         LocalTTSManager.shared.onDidFinishSpeaking = { [weak self] in
             guard let self = self else { return }
+            if self.listenAfterSpeaking {
+                self.listenAfterSpeaking = false
+                self.startVoiceRecognition()
+                return
+            }
             if HUDConfigManager.shared.config.mode == "conversational" {
                 // If the panel is in actuating state (finished speaking), auto-rearm microphone
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
@@ -1913,6 +1950,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        SpeechRecognizerManager.shared.expectsAnswer = false
         panel.transitionTo(state: .thinking(message: trimmed))
 
         BridgeIPCClient.shared.postTranscript(transcript: trimmed, isFinal: true) { [weak self] ok, spoken in

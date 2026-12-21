@@ -4,11 +4,11 @@ Tell your Mac what to do in plain words, and it does it: it opens the app, moves
 
 ![Animation: on a Mac, the agent plays a song in Spotify, records a video, sends a WhatsApp message, and opens a hotel booking in Chrome.](docs/media/demo.svg)
 
-*Drawn from tasks the agent has done, with made-up names. The voice panel handles simple commands today; give longer tasks through an AI app that supports MCP.*
+*Drawn from tasks the agent has done, with made-up names. Say a task to the voice panel, or type it in any AI app that supports MCP.*
 
 ## Things you can ask
 
-Give these to any AI app that supports MCP, by typing or dictating. The small floating voice panel (`src/hud/`, built with `bin/build_hud.sh`) handles simple commands on its own, such as "click Save" or "play this song on Spotify". It talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
+Say these to the small floating voice panel (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/voice_agent.py`](src/agent/voice_agent.py), which reads the screen, picks the next steps and runs them with the 16 tools. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
 
 | Say this | What it does |
 |---|---|
@@ -76,6 +76,7 @@ More detail is in [ARCHITECTURE.md](ARCHITECTURE.md) and `docs/`.
 | `src/` | The agent: perception, actuation, grounding, memory, governor, a small status HUD (Swift) |
 | `plugin/` | The packaged version: MCP server, Chrome extension, skills |
 | `examples/` | Small demos: drawing on a canvas, browser tasks, perception benchmarks |
+| `src/agent/` | The voice agent: spoken task to Gemini to checked steps |
 | `langgraph_agent/` | The LangGraph agent, with its own tests and test cases |
 | `tests/` | Test suite, mostly for the pieces that do not need a screen |
 
@@ -108,7 +109,9 @@ python3 plugin/server/bridge_daemon.py &   # carries out what you say
 open bin/VoicePanel.app
 ```
 
-macOS asks for the microphone and speech recognition the first time. The Phonon 31M voice (about 200 MB) downloads once and then runs on the CPU. Pick Juniper, Russell or an Apple voice in the panel's settings. If Phonon is not available, the panel uses an Apple voice.
+It also needs the Antigravity CLI (`agy`), signed in with your Google account: that is how Gemini runs without an API key. Press the panel's shortcut (Option + Space, or the one you pick in its settings) and say a task, for example "what is 12 times 7 in Calculator?". Websites open in a Chrome profile of the agent's own (`~/.antigravity/voice-chrome`), so sign in to sites there yourself once.
+
+macOS asks for the microphone and speech recognition the first time, and the program running the bridge needs Accessibility access to press buttons in apps. The Phonon 31M voice (about 200 MB) downloads once and then runs on the CPU. Pick Juniper, Russell or an Apple voice in the panel's settings. If Phonon is not available, the panel uses an Apple voice.
 
 ## Safety and security
 
