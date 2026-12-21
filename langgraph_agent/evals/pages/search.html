@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>Find a book</title>
+<h1>Find a book</h1><label for="q">Title</label> <input id="q"> <button id="go">Search</button><p id="out">Type a title.</p>
+<script>
+const shelf = {"dune": "Dune: shelf 14B, 2 copies", "emma": "Emma: shelf 3A, 1 copy"};
+document.getElementById("go").onclick = () => {
+  const t = document.getElementById("q").value.trim().toLowerCase();
+  document.getElementById("out").textContent = shelf[t] || "No book found";
+};
+</script>

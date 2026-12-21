@@ -3,3 +3,5 @@ __pycache__/
 .env
 .DS_Store
 node_modules/
+bin/AntigravityHUD
+bin/antigravity_cursor

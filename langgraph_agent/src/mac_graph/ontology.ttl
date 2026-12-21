@@ -1,0 +1,35 @@
+@prefix : <https://github.com/404-GeniusNotFound/computer-use-agent-macos/langgraph_agent/ontology#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# What the agent knows about websites: pages, their controls and where each control leads.
+
+<https://github.com/404-GeniusNotFound/computer-use-agent-macos/langgraph_agent/ontology> a owl:Ontology .
+
+:Page a owl:Class .
+:Control a owl:Class ; owl:disjointWith :Page .
+:Link a owl:Class ; rdfs:subClassOf :Control .
+:Button a owl:Class ; rdfs:subClassOf :Control .
+:Field a owl:Class ; rdfs:subClassOf :Control .
+
+:hasControl a owl:ObjectProperty ; rdfs:domain :Page ; rdfs:range :Control .
+:leadsTo a owl:ObjectProperty ; rdfs:domain :Control ; rdfs:range :Page ;
+    rdfs:comment "Seen by the agent: clicking the control opened the page." .
+:title a owl:DatatypeProperty ; rdfs:domain :Page ; rdfs:range xsd:string .
+:label a owl:DatatypeProperty ; rdfs:domain :Control ; rdfs:range xsd:string .
+:hadNoEffect a owl:DatatypeProperty ; rdfs:domain :Control ; rdfs:range xsd:boolean ;
+    rdfs:comment "Seen by the agent: clicking the control changed nothing." .
+
+# Rules every fact must meet before it is saved.
+
+:PageShape a sh:NodeShape ; sh:targetClass :Page ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path :title ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path :hasControl ; sh:class :Control ] .
+
+:ControlShape a sh:NodeShape ; sh:targetClass :Control ;
+    sh:property [ sh:path :label ; sh:minCount 1 ; sh:maxCount 1 ; sh:minLength 1 ] ;
+    sh:property [ sh:path :leadsTo ; sh:class :Page ] ;
+    sh:property [ sh:path [ sh:inversePath :hasControl ] ; sh:minCount 1 ; sh:maxCount 1 ] .

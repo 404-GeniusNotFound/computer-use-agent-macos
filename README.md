@@ -4,9 +4,11 @@ Tell your Mac what to do in plain words, and it does it: it opens the app, moves
 
 ![Animation: on a Mac, the agent plays a song in Spotify, records a video, sends a WhatsApp message, and opens a hotel booking in Chrome.](docs/media/demo.svg)
 
-*Drawn from tasks the agent has done, with made-up names. You give it tasks from an AI app that supports MCP.*
+*Drawn from tasks the agent has done, with made-up names. You can speak or type a task.*
 
 ## Things you can ask
+
+Speak to the small floating voice panel (`src/hud/`, built with `bin/build_hud.sh`), or type in any AI app that supports MCP.
 
 | Say this | What it does |
 |---|---|
@@ -38,9 +40,17 @@ Clicks stay inside the window it is working in, and you can stop a task part-way
 
 "Antigravity" is the name this project started under. It is a personal project and is not affiliated with Google or any AI lab.
 
-## A LangGraph agent built on these tools
+## The LangGraph agent
 
-[langgraph-mac-agent](https://github.com/404-GeniusNotFound/langgraph-mac-agent) uses this server to run browser tasks as a graph of checked steps. It adds approval before risky clicks, a knowledge graph and Temporal workflows.
+[`langgraph_agent/`](langgraph_agent/README.md) runs browser tasks as a LangGraph of seven checked steps, using this project's own tools.
+
+[![Animation: the agent clicks a button that does nothing, notices, tries another, asks a person before booking, then checks the page.](docs/langgraph/how-it-works.svg)](https://404-geniusnotfound.github.io/computer-use-agent-macos/langgraph/)
+
+- **Asks first:** it pauses before risky clicks such as Pay, Send or Book.
+- **Remembers:** a knowledge graph (RDF and OWL) stores which button leads where.
+- **Survives trouble:** Temporal workflows retry failures and can wait a day for your approval.
+
+**[Go through a run step by step](https://404-geniusnotfound.github.io/computer-use-agent-macos/langgraph/)**
 
 ## How it fits together
 
@@ -62,6 +72,7 @@ More detail is in [ARCHITECTURE.md](ARCHITECTURE.md) and `docs/`.
 | `src/` | The agent: perception, actuation, grounding, memory, governor, a small status HUD (Swift) |
 | `plugin/` | The packaged version: MCP server, Chrome extension, skills |
 | `examples/` | Small demos: drawing on a canvas, browser tasks, perception benchmarks |
+| `langgraph_agent/` | The LangGraph agent, with its own tests and test cases |
 | `tests/` | Test suite, mostly for the pieces that do not need a screen |
 
 ## Try it
