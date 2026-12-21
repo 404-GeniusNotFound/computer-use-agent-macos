@@ -10,12 +10,16 @@ on:
         description: Gemini API model ID for a live run
         type: string
         required: true
+      candidate:
+        description: Optional second model ID for a paired comparison
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: langgraph_agent
@@ -33,4 +37,13 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           EVAL_MODEL: ${{ inputs.model }}
-        run: .venv/bin/python evals/ci.py --live
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -o pipefail
+          status=0
+          .venv/bin/python evals/ci.py --live --output baseline.json || status=1
+          if [ -n "$CANDIDATE" ]; then
+            EVAL_MODEL="$CANDIDATE" .venv/bin/python evals/ci.py --live --output candidate.json || status=1
+            .venv/bin/python -m mac_graph.comparison baseline.json candidate.json | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
