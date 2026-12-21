@@ -10,6 +10,7 @@ runs it, and checks the page to see whether it worked.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any, Awaitable, Callable
 
@@ -62,8 +63,12 @@ def build_graph(browser: Browser, brain: Brain, checkpointer: Any | None = None,
             choice = await brain(state)
         except Exception as exc:  # a bad model reply must not crash the run
             return {"status": "failed", "transient": True, "answer": f"The model did not give a usable step: {exc}", "log": ["decide: no usable reply"]}
-        return {"decision": choice, "steps": state["steps"] + 1,
-                "log": [f"decide: {choice.action} {choice.element or ''} {choice.text!r}".rstrip(" '")]}
+        step = f"decide: {choice.action}"
+        if choice.element is not None:
+            step += f" {choice.element}"
+        if choice.text:
+            step += f" {choice.text!r}"
+        return {"decision": choice, "steps": state["steps"] + 1, "log": [step]}
 
     async def approve(state: AgentState) -> dict:
         target = state["observation"].element(state["decision"].element)
@@ -88,10 +93,17 @@ def build_graph(browser: Browser, brain: Brain, checkpointer: Any | None = None,
     async def verify(state: AgentState) -> dict:
         """Read the page again. The tool saying it worked is not proof."""
         before, choice = state["before"], state["decision"]
-        try:
-            after = await browser.observe()
-        except ToolFailure as exc:
-            return {"diagnosis": f"tool: {exc}", "log": ["verify: could not read the page"]}
+        # Navigation can destroy the old JS context. Retry the read only.
+        for attempt in range(3):
+            try:
+                after = await browser.observe()
+                break
+            except ToolFailure as exc:
+                if attempt == 2:
+                    return {"status": "failed", "diagnosis": f"tool: {exc}",
+                            "answer": "Could not verify the action. Stopped without repeating it.",
+                            "log": ["verify: page unavailable after three reads"]}
+                await asyncio.sleep(0.2 * (attempt + 1))
         if state["tool_error"]:
             problem = f"tool: {state['tool_error']}"
         elif choice.action == "type":
@@ -144,7 +156,8 @@ def build_graph(browser: Browser, brain: Brain, checkpointer: Any | None = None,
     graph.add_conditional_edges("decide", after_decide, ["approve", "act", "finish", END])
     graph.add_conditional_edges("approve", lambda s: "act" if running(s) else END, ["act", END])
     graph.add_edge("act", "verify")
-    graph.add_conditional_edges("verify", lambda s: "diagnose" if s["diagnosis"] else "decide", ["diagnose", "decide"])
+    graph.add_conditional_edges("verify", lambda s: END if not running(s) else (
+        "diagnose" if s["diagnosis"] else "decide"), ["diagnose", "decide", END])
     graph.add_conditional_edges("diagnose", lambda s: "decide" if running(s) else END, ["decide", END])
     graph.add_conditional_edges("finish", lambda s: "diagnose" if running(s) else END, ["diagnose", END])
     return graph.compile(checkpointer=checkpointer or InMemorySaver(serde=SAFE_TYPES))

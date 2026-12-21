@@ -155,3 +155,22 @@ async def test_giving_up_is_reported_as_failure():
 def test_which_clicks_need_approval(label, risky):
     page = Observation(elements=[link(1, label)])
     assert needs_approval(Decision(action="click", element=1), page) is risky
+
+
+@pytest.mark.parametrize("unavailable,status", [(1, "done"), (3, "failed")])
+async def test_navigation_retries_only_the_page_read(unavailable, status):
+    class NavigatingBrowser(FakeBrowser):
+        reads = 0
+
+        async def observe(self):
+            if self.clicks:
+                self.reads += 1
+                if self.reads <= unavailable:
+                    raise ToolFailure("Navigation in progress")
+            return self.page
+
+    browser = NavigatingBrowser(moves=MOVES)
+    result = await go(browser, script(CLICK_1, PROOF))
+    assert result["status"] == status
+    assert browser.clicks == [(10, 5)]
+    assert browser.reads == min(unavailable + 1, 3)

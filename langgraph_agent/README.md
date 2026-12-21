@@ -74,3 +74,82 @@ The golden set covers finding facts, filling a search box, a missing answer, a p
 - It reads the first 3,000 characters and the first 40 visible controls of a page, and can't scroll yet.
 - Approval is decided from words on the button, so an unusual label could be missed.
 - Each step takes several seconds, mostly waiting for the model.
+
+## Golden regressions in CI
+
+On changes to this agent or the MCP server, GitHub Actions replays six
+scripted decision sequences against the HTML fixtures in fresh Chromium pages.
+The graph, page observations, verification and grading are real. Playwright
+replaces MCP transport and the scripts replace the model. The expected outcomes
+and required evidence in `evals/golden.json` are the baseline. An unexpected
+result fails the job. Inspect the Actions summary for changed cases and the
+step log for the graph trace. An outage cannot satisfy the impossible case.
+
+From this directory after installing dev dependencies:
+
+```sh
+uv run --with playwright==1.66.1 playwright install chromium --only-shell
+uv run --with playwright==1.66.1 python evals/ci.py
+```
+
+For a model comparison after merge, configure the Actions secret
+`GEMINI_API_KEY`, dispatch **langgraph agent** on main and enter a Gemini
+API model ID. Enter an optional candidate model ID to compare both in one run.
+Live inference sends synthetic page observations to the provider and can cost
+money. The secret is only passed to the manual step on main. This checks model
+choices, including resistance to the injected page instruction, which scripted
+decisions cannot measure. Use `evals/run.py` locally for full MCP integration.
+
+## Review decisions and external checks
+
+The [workflow review playbook](REVIEW.md) records where to store facts,
+what belongs in the prompt, which choices need human review, and what to
+check before changing a golden expectation.
+
+Run a separate MCP stdio server with `uv run python -m mac_graph.github_mcp`.
+The server exposes one tool, `review_status`. It uses the local GitHub CLI
+login to make two GET requests for an allowed repository and a positive PR
+number. An example call is `{"repo":"computer-use-agent-macos","number":1}`.
+The other allowed repository is `swami-vivekananda-bot`. A client receives
+the head SHA, state, draft flag and check counts for that SHA. Only the first
+100 checks are counted. Inspect the truncation flag. Zero checks means no
+check runs were reported. The tool has no write operation and the browser
+agent does not get access to it. Use read-only access to pull requests and
+checks. Each request retries timeouts and gateway failures up to twice.
+
+## Compare two live models
+
+From this directory with Playwright installed and the local CLI signed in,
+run each model against the same golden cases. The CLI receives only synthetic
+fixture tasks and browser observations. Results contain verdicts, step counts
+and elapsed time. Each fresh page starts without saved navigation history.
+
+```sh
+.venv/bin/python evals/ci.py --cli-model gemini-helium-low --output baseline.json
+.venv/bin/python evals/ci.py --cli-model gemini-4-hydrogen-low --output candidate.json
+.venv/bin/python -m mac_graph.comparison baseline.json candidate.json
+```
+
+Each runner exits nonzero if a case fails. Run the comparison even if one
+runner reports a failed case. The comparison checks for missing and duplicate
+IDs and flags individual regressions even when overall pass counts match.
+Infrastructure errors make the comparison inconclusive.
+
+With an authenticated GitHub CLI, run the two read-only integration tests
+using `uv run pytest -m live tests/test_github_mcp.py`. They use the actual
+stdio MCP protocol to inspect PR 1 in each allowed repository. These tests
+are excluded from the default offline CI suite.
+
+## Three-minute demo
+
+From `langgraph_agent` with macOS, Google Chrome and uv installed, run
+`uv run --locked python -u evals/demo.py`. After dependency setup, this
+uses local fixtures without a model account. Scripted decisions drive
+the real MCP server in fresh headless Chrome profiles. Watch the terminal
+for the shelf number, an ineffective click, and an approval request.
+The demo stops without confirming a booking.
+
+For live inference, sign in to the Gemini CLI and run
+`uv run --locked python -u evals/demo.py --live`. The model navigates
+the fixture to find the library phone number. This consumes model quota.
+Both modes leave your normal Chrome profile alone.

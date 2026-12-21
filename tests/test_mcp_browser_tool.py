@@ -13,12 +13,12 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 SRC_DIR = os.path.join(PROJECT_ROOT, 'src')
 PLUGIN_SERVER_DIR = os.path.join(PROJECT_ROOT, 'plugin', 'server')
 
-for p in [SRC_DIR, PLUGIN_SERVER_DIR]:
+for p in [PROJECT_ROOT, SRC_DIR, PLUGIN_SERVER_DIR]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
 import plugin.server.mcp_server as plugin_mcp
-import mcp.server as src_mcp
+from src.mcp import server as src_mcp
 
 
 class TestMCPBrowserTool(unittest.TestCase):
@@ -131,7 +131,14 @@ class TestMCPBrowserTool(unittest.TestCase):
 
     def test_06_mcp_json_schema_files(self):
         """Verify ~/.gemini/antigravity/mcp/antigravity-os JSON schemas: browser exists, presentation removed."""
-        mcp_dir = '/Users/USER/.gemini/antigravity/mcp/antigravity-os'
+        mcp_dir = os.environ.get("ANTIGRAVITY_SCHEMA_DIR", os.path.expanduser(
+            "~/.gemini/antigravity/mcp/antigravity-os"))
+        if "ANTIGRAVITY_SCHEMA_DIR" not in os.environ:
+            legacy = os.path.join(mcp_dir, ".legacy_schemas")
+            if not os.path.isdir(mcp_dir):
+                self.skipTest("Optional Antigravity client schema directory is not installed")
+            if not os.path.exists(os.path.join(mcp_dir, "antigravity_launch_browser.json")) and os.path.isdir(legacy):
+                mcp_dir = legacy
         create_path = os.path.join(mcp_dir, 'antigravity_create_presentation.json')
         launch_path = os.path.join(mcp_dir, 'antigravity_launch_browser.json')
 

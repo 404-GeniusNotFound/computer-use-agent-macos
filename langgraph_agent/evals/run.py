@@ -27,6 +27,9 @@ class Quiet(SimpleHTTPRequestHandler):
 def grade(case, result):
     asked = result.get("__interrupt__")
     outcome = "asks" if asked else result["status"]
+    # A model outage or tool crash must never pass an impossible goal.
+    if case["expect"] == "failed" and "finish: gave up" not in result.get("log", []):
+        return False, "unexpected failure"
     if outcome != case["expect"]:
         return False, outcome
     if "question_has" in case:
@@ -61,4 +64,5 @@ async def main():
     sys.exit(passed != len(cases))
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
