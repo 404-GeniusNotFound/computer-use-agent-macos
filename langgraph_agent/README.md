@@ -139,3 +139,17 @@ With an authenticated GitHub CLI, run the two read-only integration tests
 using `uv run pytest -m live tests/test_github_mcp.py`. They use the actual
 stdio MCP protocol to inspect PR 1 in each allowed repository. These tests
 are excluded from the default offline CI suite.
+
+## Three-minute demo
+
+From `langgraph_agent` with macOS, Google Chrome and uv installed, run
+`uv run --locked python -u evals/demo.py`. After dependency setup, this
+uses local fixtures without a model account. Scripted decisions drive
+the real MCP server in fresh headless Chrome profiles. Watch the terminal
+for the shelf number, an ineffective click, and an approval request.
+The demo stops without confirming a booking.
+
+For live inference, sign in to the Gemini CLI and run
+`uv run --locked python -u evals/demo.py --live`. The model navigates
+the fixture to find the library phone number. This consumes model quota.
+Both modes leave your normal Chrome profile alone.
