@@ -25,15 +25,6 @@ jobs:
         run: swift test
       - name: Speech to text, and the whole app with TextEdit
         run: tests/end_to_end.sh "$RUNNER_TEMP/out"
-      - name: TEMPORARY show results in the log
-        if: always()
-        run: |
-          echo "RESOLVED"; cat Package.resolved; echo "END"
-          for f in "$RUNNER_TEMP"/out/*.png; do
-            [ -f "$f" ] || continue
-            sips -Z 1100 -s format jpeg -s formatOptions 50 "$f" --out "$f.jpg" >/dev/null
-            echo "IMAGE $(basename "$f")"; base64 -b 4000 -i "$f.jpg"; echo "END"
-          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -41,7 +32,6 @@ jobs:
           path: |
             ${{ runner.temp }}/out/*.png
             ${{ runner.temp }}/out/*.txt
-            dictation/Package.resolved
       - name: Zip the app
         run: ditto -c -k --keepParent "Open Dictation.app" "$RUNNER_TEMP/Open-Dictation.zip"
       - uses: actions/upload-artifact@v4

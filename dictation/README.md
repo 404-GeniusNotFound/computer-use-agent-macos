@@ -65,7 +65,7 @@ my email => me@example.com
 
 ## What has been tested
 
-`tests/end_to_end.sh` runs the real app on a Mac at GitHub. It presses the shortcut and checks that the words arrive in TextEdit, with a sound file of a Mac voice in place of the microphone. It also checks hands-free, Escape, the clipboard, and what happens when no app takes the text. `swift test` covers the text rules.
+`tests/end_to_end.sh` runs the real app on a Mac at GitHub (macOS 26). All of it passed on 23 December 2026. It presses the shortcut and checks that the words arrive in TextEdit, with a sound file of a Mac voice in place of the microphone. It also checks hands-free, Escape, the clipboard, and what happens when no app takes the text. `swift test` covers the text rules.
 
 Not tested yet: a real microphone and voice, the permission steps, macOS 27.3, and apps other than TextEdit.
 
