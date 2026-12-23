@@ -328,6 +328,40 @@ class TestStopping(unittest.TestCase):
                     self.assertLess(time.time() - started, 5)
 
 
+class TestPermission(unittest.TestCase):
+    """macOS says nothing when an app may not be controlled, so the agent has to."""
+
+    def test_an_app_that_macos_keeps_closed_ends_the_task_with_what_to_do(self):
+        for looked in (EMPTY | {"text": ""}, v2.ToolError("Notes could not be read.")):  # no controls, or an error
+            agent, _, _ = begin()
+            tools = agent.tools = v2.Tools()
+            tools.open_app = lambda app, tools=tools: (setattr(tools, "surface", "app"), setattr(tools, "app", app))
+            with patch.object(v2.v1.Tools, "look", side_effect=lambda: EMPTY) as look, patch.object(v2, "may_control", return_value=False) as may, \
+                    patch.object(v2.platform, "mac_ver", return_value=("27.3", (), "")):
+                task = v2.Task(agent)
+                look.side_effect = looked if isinstance(looked, Exception) else lambda: looked
+                self.assertTrue(task.call("open_app", {"app": "Notes"})[1])
+                self.assertFalse(task.result[0])
+                self.assertIn("control Notes yet. Allow it in System Settings, Privacy & Security, System & App Protection Override", task.result[1])
+                may.assert_called_with("Notes")
+
+    def test_the_name_of_the_settings_page(self):
+        for version, name in (("26.4", "Accessibility"), ("27.1", "Device Control and Data Access"), ("27.3.1", "System & App Protection Override"),
+                              ("28.0", "System & App Protection Override"), ("", "Accessibility")):
+            with patch.object(v2.platform, "mac_ver", return_value=(version, (), "")):
+                self.assertTrue(v2.permission_page().endswith(name), version)
+
+    @unittest.skipUnless(sys.platform == "darwin", "asks macOS itself")
+    def test_the_question_to_macos_gets_an_answer(self):
+        print("may control: all", v2.may_control(), "Calculator", v2.may_control("Calculator"))
+        self.assertIn(v2.may_control(), (True, False))
+        self.assertIn(v2.may_control("Calculator"), (True, False))
+        self.assertIsNone(v2.may_control("No Such App"))
+        # The same call with an option that every version of macOS knows, so that this path has run on a real Mac.
+        with patch.object(v2, "TARGET_OPTION", "kAXTrustedCheckOptionPrompt"), patch.object(v2, "EVERY_APP", "kCFBooleanFalse"):
+            self.assertIn(v2.may_control(), (True, False))
+
+
 class TestInstant(unittest.TestCase):
     """Plain commands are done without Gemini, through the same checks."""
 

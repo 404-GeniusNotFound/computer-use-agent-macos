@@ -16,9 +16,12 @@ You can talk to it while it works, and a follow-up remembers what came before.
     python3 src/agent/agent_v2.py "What is 12 times 7 in Calculator?"    one task
     python3 src/agent/agent_v2.py --check                                only test the connection
 """
+import ctypes
 import ipaddress
 import json
 import os
+import platform
+import plistlib
 import queue
 import re
 import shutil
@@ -173,6 +176,67 @@ def understood(answer):
     return "change" if len([word for word in words if word not in small]) >= 2 else "no"
 
 
+TARGET_OPTION, EVERY_APP = "kAXTrustedCheckOptionTargetBundleIdentifier", "kAXTrustedCheckTargetAllApplications"
+
+
+def may_control(app=None):
+    """Whether macOS lets this program control an app, or every app if none is named. None means that it can't be told.
+
+    Since macOS 27.3 each app can be allowed on its own, and the old check says yes as soon as one of them is. The new check takes
+    the app. It is looked up by name, because older versions of macOS don't have it.
+    """
+    if sys.platform != "darwin":
+        return None
+    bundle = None
+    if app:
+        folders = ("/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", str(Path.home() / "Applications"))
+        try:
+            found = next(p for folder in folders for p in Path(folder).glob("*.app") if p.stem.casefold() == app.casefold())
+            bundle = plistlib.loads((found / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"]
+        except (StopIteration, OSError, KeyError, plistlib.InvalidFileException):
+            return None
+    system = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    core = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    pointer = ctypes.c_void_p
+    system.AXIsProcessTrusted.restype = ctypes.c_bool
+    if not system.AXIsProcessTrusted():
+        return False
+    try:
+        option = pointer.in_dll(system, TARGET_OPTION)
+        everything = pointer.in_dll(system, EVERY_APP)
+    except ValueError:  # before macOS 27.3 there is one permission for all apps
+        return True
+    core.CFStringCreateWithCString.restype = core.CFDictionaryCreate.restype = pointer
+    core.CFStringCreateWithCString.argtypes = [pointer, ctypes.c_char_p, ctypes.c_uint32]
+    core.CFDictionaryCreate.argtypes = [pointer, pointer, pointer, ctypes.c_long, pointer, pointer]
+    core.CFRelease.argtypes = [pointer]
+    system.AXIsProcessTrustedWithOptions.restype, system.AXIsProcessTrustedWithOptions.argtypes = ctypes.c_bool, [pointer]
+    target = pointer(core.CFStringCreateWithCString(None, bundle.encode(), 0x08000100)) if bundle else everything
+    options = core.CFDictionaryCreate(None, ctypes.byref(option), ctypes.byref(target), 1,
+                                      ctypes.addressof(ctypes.c_char.in_dll(core, "kCFTypeDictionaryKeyCallBacks")),
+                                      ctypes.addressof(ctypes.c_char.in_dll(core, "kCFTypeDictionaryValueCallBacks")))
+    try:
+        return bool(system.AXIsProcessTrustedWithOptions(options))
+    finally:
+        core.CFRelease(options)
+        if bundle:
+            core.CFRelease(target)
+
+
+def permission_page():
+    """Where macOS keeps this permission. It was renamed in 27.0 and again in 27.3."""
+    try:
+        version = tuple(int(part) for part in platform.mac_ver()[0].split(".")[:2])
+    except ValueError:
+        version = ()
+    name = "System & App Protection Override" if version >= (27, 3) else "Device Control and Data Access" if version >= (27,) else "Accessibility"
+    return f"System Settings, Privacy & Security, {name}"
+
+
+class NotAllowed(ToolError):
+    """macOS does not let this program control the app. The message can be spoken."""
+
+
 class Tools(v1.Tools):
     """The same Mac tools, except that a call can be cut short: by the stop button, or because it hangs."""
 
@@ -186,6 +250,19 @@ class Tools(v1.Tools):
             raise ToolError("The tools stopped.") from None
         finally:
             limit.cancel()
+
+    def look(self):
+        """macOS gives no reason when an app may not be read: the call fails, or the app seems to have no controls."""
+        problem = seen = None
+        try:
+            seen = super().look()
+        except ToolError as error:
+            problem = error
+        if self.surface == "app" and (problem or not seen["marks"]) and may_control(self.app) is False:
+            raise NotAllowed(f"macOS doesn't let me control {self.app} yet. Allow it in {permission_page()}, then ask me again.")
+        if problem:
+            raise problem
+        return seen
 
     def interrupt(self):
         """End a call that is running. The next call starts the tools again."""
@@ -261,6 +338,9 @@ class Task:
             except Stopped:
                 self.end(False, "Okay, I stopped.")
                 return "The person stopped the task. Do nothing more.", True
+            except NotAllowed as error:  # trying again can't help, and only the person can change it
+                self.end(False, str(error))
+                return f"{error} The task has ended.", True
             except Exception as error:  # a fault in a check must block the step, not let it through
                 self.agent.log(f"[agent] {name} failed: {error}")
                 return self.own_words(str(self.failed(f"{name} failed: {error}", "I tried three times and it didn't work."))), True
@@ -831,6 +911,11 @@ def check():
     agent = AgentV2(say=lambda text: None, ask=lambda text: None, tools=Nothing())
     if not agent.brain.available():
         return False, "The Antigravity CLI (agy) is not installed."
+    if (everything := may_control()) is not None:
+        print("Mac apps: " + ("allowed." if everything else f"not every app is allowed. Look in {permission_page()} for the program you run this from, "
+                                                             "such as Terminal. Websites work without it."))
+        if not everything and may_control("Calculator"):
+            print("Calculator is allowed, so you can try that one.")
     if left := agent.brain.usage():
         print(left)
     seen = []

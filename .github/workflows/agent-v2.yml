@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q tests/test_agent_v2.py tests/test_voice_agent.py tests/test_open_ears.py
+      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_voice_agent.py tests/test_open_ears.py
       - name: Phonon speaks and the open model writes it down
         run: uv run --no-project --python 3.12 tests/voice_loop.py
   mac:
@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q tests/test_agent_v2.py tests/test_voice_agent.py tests/test_open_ears.py
+      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_voice_agent.py tests/test_open_ears.py
       - name: Phonon speaks and the open model writes it down
         run: uv run --no-project --python 3.12 tests/voice_loop.py
       - name: Build the voice panel
