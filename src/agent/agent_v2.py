@@ -100,7 +100,12 @@ class Task:
         self.screens, self.number, self.seen = {}, agent.screen_number, None  # numbers go on across follow-ups, so an old one never fits a new screen
         self.last_typed, self.calls, self.acted, self.failures = None, 0, 0, 0
         self.result = None  # (worked, message) once the task has ended
-        self.first = self.show(agent.tools.look())
+        try:
+            seen = agent.tools.look()
+        except ToolError:  # what the last task used has been closed since
+            agent.tools.surface = None
+            seen = agent.tools.look()
+        self.first = self.show(seen)
 
     def show(self, seen):
         """Remember a screen and describe it for Gemini."""
@@ -213,6 +218,8 @@ class Task:
         if v1.screen_text(after) != before:
             self.failures = 0
             return f"Done, and the screen changed.\n{self.show(after)}"
+        if step["action"] == "open_app":
+            return f"Done. It was already open.\n{self.show(after)}"
         shown = self.show(after)
         raise self.failed(f"Nothing changed on the screen. Try another way.\n{shown}", "I tried three times and nothing changed.")
 

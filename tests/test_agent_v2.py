@@ -219,6 +219,21 @@ class TestInstant(unittest.TestCase):
             result, did, _ = self.command(words, page)
             self.assertEqual((result[0], did), (True, [done]), words)
 
+    def test_opening_what_is_already_open_is_not_a_failure(self):
+        self.assertTrue(self.command("open Notes", EMPTY)[0][0])
+
+    def test_a_follow_up_after_the_app_was_closed(self):
+        agent, *_ = begin(screen(text="page"))
+        agent.tools.surface = "app"
+        look = agent.tools.look
+
+        def closed():
+            if agent.tools.surface == "app" and not agent.tools.done:
+                raise v2.ToolError("Notes could not be read.")
+            return look()
+        agent.tools.look = closed
+        self.assertTrue(agent.run("go to example.com")[0])
+
     def test_everything_else_goes_to_gemini(self):
         for words in ("open Notes and write milk", "open Spotify", "open the second one", "scroll down", "press the big one", "what is 12 times 7", "open Terminal"):
             self.assertEqual(self.command(words, screen(text="page"))[:2], ("Gemini", []), words)
