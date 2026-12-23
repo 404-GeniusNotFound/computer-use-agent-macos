@@ -36,11 +36,9 @@ jobs:
         run: bash bin/build_hud.sh
       - name: Panel self-test
         if: always()
-        continue-on-error: true
         timeout-minutes: 3
         run: bin/AntigravityHUD --test
       - name: Work out 12 times 7 in Calculator
         if: always()
-        continue-on-error: true
         timeout-minutes: 3
         run: python3 tests/mac_apps.py
