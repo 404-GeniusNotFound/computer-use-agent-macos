@@ -193,6 +193,51 @@ class TestChecks(unittest.TestCase):
         self.assertEqual(agent.tools.done, [])
 
 
+class TestInstant(unittest.TestCase):
+    """Plain commands are done without Gemini, through the same checks."""
+
+    def command(self, words, *screens, answer=None, surface=None):
+        agent, _, asked = begin(*screens, answer=answer)
+        agent.tools.surface = surface
+        sent = []
+
+        def send(text):
+            sent.append(text)
+            raise RuntimeError("asked Gemini")
+        agent.brain.send = send
+        try:
+            with patch.object(v2.v1, "installed_apps", return_value="Calculator, Notes"):
+                result = agent.run(words)
+        except RuntimeError:
+            result = "Gemini"
+        return result, agent.tools.done, asked
+
+    def test_plain_commands(self):
+        page = screen(text="page")
+        for words, done in (("Open Notes.", "open Notes"), ("please launch the calculator app", "open Calculator"),
+                            ("go to example.com", "open https://example.com"), ("open example.com/a", "open https://example.com/a")):
+            result, did, _ = self.command(words, page)
+            self.assertEqual((result[0], did), (True, [done]), words)
+
+    def test_everything_else_goes_to_gemini(self):
+        for words in ("open Notes and write milk", "open Spotify", "open the second one", "scroll down", "press the big one", "what is 12 times 7", "open Terminal"):
+            self.assertEqual(self.command(words, screen(text="page"))[:2], ("Gemini", []), words)
+
+    def test_pressing_by_name_still_asks_before_a_risky_button(self):
+        for answer, done in (("yes", ["press Send"]), ("no", [])):
+            agent, _, asked = begin(answer=answer)
+            agent.tools.screens = [CHAT, SENT]
+            self.assertEqual(agent.run("click the send button")[0], bool(done))
+            self.assertEqual((agent.tools.done, len(asked)), (done, 1))
+
+    def test_a_name_that_fits_two_buttons_goes_to_gemini(self):
+        agent, *_ = begin()
+        agent.tools.screens = [screen(mark(1, "Open"), mark(2, "Open"))]
+        agent.brain.send = lambda text: (_ for _ in ()).throw(RuntimeError("asked Gemini"))
+        with self.assertRaisesRegex(RuntimeError, "asked Gemini"):
+            agent.run("press Open")
+
+
 class TestOutside(unittest.TestCase):
     """Anything but our own tools must end the run."""
 

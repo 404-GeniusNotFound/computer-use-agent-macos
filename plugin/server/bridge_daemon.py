@@ -1659,6 +1659,13 @@ class ChromeBridgeDaemon:
             return {"ok": True, "intent": "agent_reply", "spoken_response": reply,
                     "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
+        # Version 2 does plain commands itself, with its own checks. The rules below click without asking first.
+        if re.match(r"(?:please\s+)?(?:click|press|tap|select|hit|go\s+to|navigate\s+to|open|launch)\b", lower_q):
+            agent = self.voice_agent_for(payload)
+            if hasattr(agent, "steer") and agent.start(q):
+                return {"ok": True, "intent": "agent_task", "spoken_response": "",
+                        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+
         # Anything with more than one part goes to Gemini, not to the single-command rules below
         several = bool(re.search(r"\b(and|then)\b", lower_q))
 

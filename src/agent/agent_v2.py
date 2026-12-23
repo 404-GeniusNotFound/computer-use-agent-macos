@@ -19,6 +19,7 @@ You can talk to it while it works, and a follow-up remembers what came before.
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import socket
@@ -504,11 +505,12 @@ class AgentV2(v1.VoiceAgent):
 
     def forget(self):
         self.brain.close()
+        self.tools.surface = None  # the next task starts from the task, not from whatever was open
         self.tasks, self.turn_open = 0, False
 
     def continue_or_start_again(self):
         """Keep the conversation for a follow-up, unless it is old, long, or did not end its last turn."""
-        if self.tasks and (self.tasks > MAX_FOLLOW_UPS or time.time() - self.last_end > REMEMBER_SECONDS):
+        if self.tasks > MAX_FOLLOW_UPS or self.last_end and time.time() - self.last_end > REMEMBER_SECONDS:
             self.forget()
         deadline = time.time() + 5
         while self.turn_open:
@@ -522,15 +524,40 @@ class AgentV2(v1.VoiceAgent):
             elif time.time() > deadline:
                 return self.forget()
 
+    def instant(self, request, task):
+        """Do a plain command such as "open Notes" at once, without Gemini. None means that it needs Gemini.
+        It goes through the same checks, so "press Send" still asks first."""
+        words = re.sub(r"^please | please$|[.!]$", "", " ".join(request.split()), flags=re.I)
+        call = done = None
+        if found := re.fullmatch(r"(?:go to|open) (?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?)", words, re.I):
+            call, done = ("open_url", {"url": f"https://{found[1]}"}), "It's open."
+        elif found := re.fullmatch(r"(?:open|launch|start|switch to) (?:the )?(.+?)(?: app)?", words, re.I):
+            app = next((a for a in v1.installed_apps().split(", ") if a and a.casefold() == found[1].casefold()), None)
+            if app:
+                call, done = ("open_app", {"app": app}), f"{app} is open."
+        elif re.fullmatch(r"scroll(?: down)?(?: a bit| more)?", words, re.I) and self.tools.surface == "web":
+            call, done = ("scroll", {}), "Okay."
+        elif found := re.fullmatch(r"(?:click|press|tap)(?: on)? (?:the )?(.+?)(?: button| link)?", words, re.I):
+            same = [m for m in task.seen["marks"] if v1.plain(m["label"]) == v1.plain(found[1])]
+            if len(same) == 1:
+                call, done = ("press", {"screen": task.number, "marks": [same[0]["mark"]]}), f"I pressed {same[0]['label']}."
+        if not call:
+            return None
+        _, wrong = task.call(*call)
+        self.check_stop()
+        if task.result:  # the person said no, or it is something the agent never does
+            return task.result
+        return (False, "I tried, but nothing changed on the screen.") if wrong else (True, done)
+
     def run(self, request):
         self.heard()  # drop anything said after the last task ended
         self.acted = 0
         self.continue_or_start_again()
-        if not self.tasks:
-            self.tools.surface = None  # start from the task, not from whatever was open
         task = self.task = Task(self)
         reminders, deadline = 0, time.time() + TASK_SECONDS
         try:
+            if done := self.instant(request, task):
+                return done
             self.turn_open = True
             self.tasks += 1
             self.brain.send(f"{'A NEW REQUEST. ' if self.tasks > 1 else ''}THE PERSON SAID: {request}\n\n{task.first}")
