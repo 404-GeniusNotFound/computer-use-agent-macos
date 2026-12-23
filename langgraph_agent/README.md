@@ -1,5 +1,13 @@
 # LangGraph agent
 
+> **Use `mac-graph-v2`.** The seven-step graph described below, its Temporal version and its golden cases ask the Antigravity CLI for one step at a time. Google's terms do not allow that use. [Why, and what version 2 does](../docs/V2.md).
+>
+> ```bash
+> uv run mac-graph-v2 "Find the price of A Light in the Attic on books.toscrape.com"
+> ```
+>
+> Version 2 hands the whole task to Antigravity (`work`), then decides whether to stop or try again (`judge`). It tries again only after a crash that came before the first step. It does not use the knowledge graph or Temporal yet.
+
 A small agent that reaches a goal in a web browser, one checked step at a time. LangGraph runs the steps, and the browser is driven through [this project's MCP server](../README.md).
 
 The model only picks the next step. Code decides whether the step is allowed, runs it, and reads the page again to see whether it worked.

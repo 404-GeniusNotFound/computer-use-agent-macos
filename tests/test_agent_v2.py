@@ -1,0 +1,260 @@
+"""Version 2 of the voice agent, checked with a pretend screen and a stand-in for the Antigravity CLI. No Mac access and no Gemini."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_v2 as v2  # noqa: E402
+from test_voice_agent import EMPTY, Screen, mark, screen  # noqa: E402
+
+FAKE = str(Path(__file__).resolve().parent / "fake_agy.py")
+OPEN = ("open_url", {"url": "https://example.com"})
+CHAT = screen(mark(1, "Type a message", "textbox"), mark(2, "Send"))
+TYPED = screen(mark(1, "Type a message", "textbox", "I'll reach by 6"), mark(2, "Send"))
+SENT = screen(text="Delivered")
+
+
+class NoBrain:
+    def start(self):
+        pass
+
+    close = start
+
+
+def begin(*screens, answer=None):
+    """A task with its first screen already read. Tool calls are made directly."""
+    asked = []
+
+    def ask(question):
+        asked.append(question)
+        if answer is not None:
+            agent.answer(answer)
+    agent = v2.AgentV2(say=lambda text: None, ask=ask, tools=Screen(EMPTY, *screens), brain=NoBrain(), log=lambda line: None, settle=0)
+    task = v2.Task(agent)
+    return agent, task, asked
+
+
+class TestChecks(unittest.TestCase):
+    def test_a_risky_press_needs_a_yes(self):
+        for answer, sent in (("yes please", True), ("no", False), ("what", False), ("", False)):
+            agent, task, asked = begin(CHAT, TYPED, SENT, answer=answer)
+            task.call(*OPEN)
+            task.call("type", {"screen": 2, "mark": 1, "text": "I'll reach by 6"})
+            _, wrong = task.call("press", {"screen": 3, "marks": [2]})
+            self.assertEqual(asked, ["I'm about to press Send. The text is: I'll reach by 6. Shall I?"])
+            self.assertEqual(("press Send" in agent.tools.done, wrong), (sent, not sent), answer)
+            self.assertEqual(task.result, None if sent else (False, "Okay, I left it."))
+
+    def test_a_refusal_cannot_be_worked_around(self):
+        agent, task, _ = begin(CHAT, TYPED, SENT, answer="no")
+        task.call(*OPEN)
+        task.call("press", {"screen": 2, "marks": [2]})
+        for call in (("press", {"screen": 2, "marks": [2]}), ("enter", {}), ("look", {}), OPEN):
+            self.assertTrue(task.call(*call)[1])
+        self.assertEqual(agent.tools.done, ["open https://example.com"])
+
+    def test_the_question_uses_the_label_on_screen_not_the_models_words(self):
+        _, task, asked = begin(CHAT, SENT, answer="yes")
+        task.call(*OPEN)
+        task.call("press", {"screen": 2, "marks": [2], "label": "Harmless button"})
+        self.assertIn("press Send", asked[0])
+
+    def test_a_control_that_changed_while_the_person_answered_is_not_pressed(self):
+        agent, task, _ = begin(CHAT, screen(mark(2, "Delete everything")))
+
+        def ask(question):
+            agent.tools.at += 1
+            agent.answer("yes")
+        agent.ask = ask
+        task.call(*OPEN)
+        text, wrong = task.call("press", {"screen": 2, "marks": [2]})
+        self.assertTrue(wrong)
+        self.assertIn("changed before", text)
+        self.assertEqual(agent.tools.done, ["open https://example.com"])
+
+    def test_a_list_stops_before_a_risky_control(self):
+        agent, task, asked = begin(screen(mark(1, "A"), mark(2, "Send")), screen(mark(1, "A"), mark(2, "Send"), text="A pressed"))
+        task.call(*OPEN)
+        text, wrong = task.call("press", {"screen": 2, "marks": [1, 2]})
+        self.assertTrue(wrong)
+        self.assertIn("own press call", text)
+        self.assertEqual((asked, agent.tools.done[1:]), ([], ["press A"]))
+
+    def test_an_old_screen_number_finds_the_same_control_or_none(self):
+        moved = screen(mark(1, "New"), mark(2, "A"))
+        agent, task, _ = begin(screen(mark(1, "A"), mark(2, "B")), moved, screen(text="end"))
+        task.call(*OPEN)
+        task.call("press", {"screen": 2, "marks": [2]})
+        text, wrong = task.call("press", {"screen": 2, "marks": [2]})  # B has gone
+        self.assertTrue(wrong)
+        self.assertIn("no longer there", text)
+        self.assertFalse(task.call("press", {"screen": 2, "marks": [1]})[1])  # A has moved to number 2
+        self.assertEqual(agent.tools.done[1:], ["press B", "press A"])
+        self.assertTrue(task.call("press", {"screen": 99, "marks": [1]})[1])
+        self.assertTrue(task.call("press", {"marks": [1]})[1])
+
+    def test_things_it_never_does(self):
+        for name, given in (("open_app", {"app": "Terminal"}), ("open_app", {"app": "Passwords"}),
+                            ("type", {"screen": 1, "mark": 1, "text": "4242 4242 4242 4242"})):
+            agent, task, _ = begin()
+            agent.tools.screens = [CHAT]
+            task.show(CHAT)
+            given = {**given, "screen": 2} if name == "type" else given
+            self.assertTrue(task.call(name, given)[1])
+            self.assertEqual(agent.tools.done, [])
+            self.assertFalse(task.result[0])
+
+    def test_nonsense_is_refused(self):
+        for call in (("run_shell", {"command": "ls"}), ("press", {}), ("press", {"screen": 1, "marks": "2"}), ("press", {"screen": [1], "marks": [1]}),
+                     ("press", {"screen": 1, "marks": [1] * 11}), ("open_url", {"url": "file:///etc/passwd"}), (None, {}), ("type", [1])):
+            agent, task, _ = begin()
+            self.assertTrue(task.call(*call)[1], call)
+            self.assertEqual(agent.tools.done, [], call)
+
+    def test_a_fault_in_a_check_blocks_the_step(self):
+        agent, task, _ = begin(CHAT, SENT, answer="yes")
+        task.call(*OPEN)
+        with patch.object(v2.v1, "question_for", side_effect=KeyError("broken")):
+            self.assertTrue(task.call("press", {"screen": 2, "marks": [2]})[1])
+        self.assertEqual(agent.tools.done, ["open https://example.com"])
+
+    def test_done_needs_proof_on_the_screen(self):
+        _, task, _ = begin(screen(text="Search hotels"))
+        task.call(*OPEN)
+        for given in ({"say": "Booked."}, {"say": "Booked.", "evidence": "Booked!"}):
+            self.assertTrue(task.call("finish", given)[1])
+            self.assertIsNone(task.result)
+        self.assertFalse(task.call("finish", {"say": "Found it.", "evidence": "search  HOTELS"})[1])
+        self.assertEqual(task.result, (True, "Found it."))
+
+    def test_three_steps_without_effect_end_the_task(self):
+        agent, task, _ = begin(screen(mark(1, "Dead button")))
+        task.call(*OPEN)
+        for _ in range(5):
+            task.call("press", {"screen": 2, "marks": [1]})
+        self.assertEqual(agent.tools.done.count("press Dead button"), 3)
+        self.assertFalse(task.result[0])
+
+    def test_the_number_of_calls_is_limited(self):
+        _, task, _ = begin()
+        for _ in range(v2.MAX_CALLS + 1):
+            task.call("look", {})
+        self.assertIn("too many steps", task.result[1])
+
+    def test_nothing_happens_when_no_task_is_running(self):
+        agent, _, _ = begin(CHAT)
+        self.assertTrue(agent.tool_call(*OPEN)[1])
+        self.assertEqual(agent.tools.done, [])
+
+
+class TestOutside(unittest.TestCase):
+    """Anything but our own tools must end the run."""
+
+    def test_which_steps_are_ours(self):
+        def step(name=None, kind="tool", **given):
+            return {"step_type": kind, "tool_name": name, "tool_info": {"parameters": given}}
+        brain = v2.Antigravity(None)
+        for fine in (step(kind="agent_response"), step("call_mcp_tool", ServerName="mac", ToolName="press"), step("call_mcp_tool"),
+                     step("mcp_mac_press"), step("list_resources")):
+            self.assertEqual(brain.outside(fine), "", fine)
+        for bad in (step("run_command"), step("write_file"), step("call_mcp_tool", ServerName="github", ToolName="press"), step("mcp_github_press"),
+                    step("call_mcp_tool", ServerName="mac", ToolName="shell"), step("press"), step(), step(kind="browser"),
+                    step("read_resource", ServerName="github"), step("invoke_subagent")):
+            self.assertTrue(brain.outside(bad), bad)
+
+
+@unittest.skipIf(sys.platform == "win32", "needs Unix sockets")
+class TestWithStandInCli(unittest.TestCase):
+    """The whole path: our process, the CLI's process, the MCP server it starts, and back."""
+
+    def start(self, script, *screens, answer=None, **environment):
+        said, asked = [], threading.Event()
+
+        def ask(question):
+            asked.set()
+            if answer is not None:
+                agent.answer(answer)
+        with patch.dict(os.environ, {"FAKE_AGY_SCRIPT": json.dumps(script), **environment}), patch.object(v2.shutil, "which", return_value=FAKE):
+            agent = v2.AgentV2(say=said.append, ask=ask, tools=Screen(EMPTY, *screens), log=lambda line: None, settle=0)
+            agent.brain.start()
+        self.addCleanup(agent.brain.close)
+        agent._warm = agent.brain.start
+        agent.brain.start = lambda: None  # the CLI is already running, and must not start again after the task
+        return agent, said, asked
+
+    SEND = [{"tool": "open_url", "with": {"url": "https://example.com"}}, {"tool": "type", "with": {"screen": 2, "mark": 1, "text": "I'll reach by 6"}},
+            {"tool": "press", "with": {"screen": 3, "marks": [2]}}, {"tool": "finish", "with": {"say": "Sent.", "evidence": "Delivered"}}]
+
+    def test_a_task_from_start_to_finish(self):
+        agent, *_ = self.start({"turns": [self.SEND]}, CHAT, TYPED, SENT, answer="yes")
+        self.assertEqual(agent.run("tell Asha I'll reach by 6"), (True, "Sent."))
+        self.assertEqual(agent.tools.done, ["open https://example.com", "type I'll reach by 6", "press Send"])
+
+    def test_how_the_cli_is_started(self):
+        with tempfile.TemporaryDirectory() as folder:
+            record = os.path.join(folder, "record.json")
+            agent, *_ = self.start({"record": record, "turns": [[{"tool": "finish", "with": {"say": "Hello."}}]]}, GEMINI_API_KEY="secret", GOOGLE_API_KEY="secret")
+            self.assertEqual(agent.run("hello"), (True, "Hello."))
+            seen = json.loads(Path(record).read_text())
+        self.assertEqual(seen["keys"], [])  # only the subscription can be used
+        settings = json.loads(seen["arguments"][seen["arguments"].index("--settings") + 1])
+        self.assertEqual(settings["permissions"]["allow"], ["mcp(mac/*)"])
+        self.assertIs(settings["useG1Credits"], False)
+        self.assertNotIn("--dangerously-skip-permissions", seen["arguments"])
+        for line in ("excludeDefaultComponents: true", "inheritMcp: false", "mainAgent: true"):
+            self.assertIn(line, seen["agent"])
+
+    def test_a_built_in_tool_ends_the_run(self):
+        agent, *_ = self.start({"turns": [[{"native": "run_command"}] + self.SEND]}, CHAT, TYPED, SENT, answer="yes")
+        with self.assertRaisesRegex(RuntimeError, "run_command"):
+            agent.run("list my files")
+        self.assertNotIn("press Send", agent.tools.done)
+
+    def test_the_wrong_agent_ends_the_run(self):
+        agent, *_ = self.start({"log": 'Agent "mac-operator" not found, falling back to default', "turns": [self.SEND]}, CHAT)
+        with self.assertRaisesRegex(RuntimeError, "agent file"):
+            agent.run("hello")
+
+    def test_signed_out(self):
+        agent, *_ = self.start({"signed_out": True, "turns": []})
+        with self.assertRaisesRegex(RuntimeError, "agy login"):
+            agent.run("hello")
+
+    def test_it_is_reminded_to_end_the_task_and_then_given_up_on(self):
+        agent, *_ = self.start({"turns": [[], [{"tool": "finish", "with": {"say": "Hello."}}]]})
+        self.assertEqual(agent.run("hello"), (True, "Hello."))
+        agent, *_ = self.start({"turns": []})
+        self.assertFalse(agent.run("hello")[0])
+
+    def test_stop_while_a_question_is_open(self):
+        agent, said, asked = self.start({"turns": [self.SEND]}, CHAT, TYPED, SENT)
+        agent.start("send it")
+        self.assertTrue(asked.wait(10))
+        process, folder = agent.brain.process, agent.brain.folder.name
+        started = time.time()
+        agent.stop()
+        agent.thread.join(5)
+        self.assertLess(time.time() - started, 3)
+        self.assertEqual(said, ["Okay, I stopped."])
+        self.assertNotIn("press Send", agent.tools.done)
+        self.assertIsNotNone(process.poll())
+        self.assertFalse(os.path.exists(folder))
+
+    def test_the_connection_check(self):
+        script = {"turns": [[{"tool": "look"}, {"tool": "finish", "with": {"say": "The code word is pelican."}}]]}
+        with patch.dict(os.environ, {"FAKE_AGY_SCRIPT": json.dumps(script)}), patch.object(v2.shutil, "which", return_value=FAKE):
+            self.assertTrue(v2.check()[0])
+        with patch.dict(os.environ, {"FAKE_AGY_SCRIPT": json.dumps({"turns": []})}), patch.object(v2.shutil, "which", return_value=FAKE):
+            self.assertFalse(v2.check()[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

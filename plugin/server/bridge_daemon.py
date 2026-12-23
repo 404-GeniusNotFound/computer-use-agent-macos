@@ -1840,7 +1840,11 @@ class ChromeBridgeDaemon:
             except ImportError as e:
                 logger.debug(f"Voice agent unavailable: {e}")
                 return None
-            agent = voice_agent.VoiceAgent(
+            engine = voice_agent.VoiceAgent
+            if os.environ.get("MAC_AGENT_ENGINE", "v2") != "v1":  # MAC_AGENT_ENGINE=v1 goes back to the first version
+                import agent_v2
+                engine = agent_v2.AgentV2
+            agent = engine(
                 say=lambda text: voice_agent.panel("/speak", text=text),
                 ask=lambda text: voice_agent.panel("/ask", text=text),
                 log=lambda line: print(line, flush=True))

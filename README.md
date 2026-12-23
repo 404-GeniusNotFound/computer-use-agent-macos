@@ -8,7 +8,7 @@ Tell your Mac what to do in plain words, and it does it: it opens the app, moves
 
 ## Things you can ask
 
-Say these to the small floating voice panel (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/voice_agent.py`](src/agent/voice_agent.py), which reads the screen, picks the next steps and runs them with the 16 tools. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
+Say these to the small floating voice panel (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/agent_v2.py`](src/agent/agent_v2.py): Antigravity reads the screen and picks the steps, and this project checks each one before running it. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
 
 | Say this | What it does |
 |---|---|
@@ -22,6 +22,8 @@ Photo Booth has a saved shortcut. For the rest, the AI model reads the screen an
 ## Runs on a Gemini subscription
 
 I built and ran this on my Google AI Pro subscription, through Google Antigravity. There was no separate API key and no extra cost per task. The voice panel uses Apple's speech recognition by default.
+
+Version 2 lets Antigravity run the whole task with this project's tools, which is the use Google's terms allow. [What changed, how to test it, and how to go back](docs/V2.md).
 
 ## How it works
 
@@ -46,7 +48,7 @@ Clicks stay inside the window it is working in, and you can stop a task part-way
 
 ## The LangGraph agent
 
-[`langgraph_agent/`](langgraph_agent/README.md) runs browser tasks as a LangGraph of seven checked steps, using this project's own tools.
+[`langgraph_agent/`](langgraph_agent/README.md) has two graphs. `mac-graph-v2` hands a whole task to Antigravity and retries only when that is safe. The first version, shown below, runs browser tasks as seven checked steps.
 
 [![Animation: the agent clicks a button that does nothing, notices, tries another, asks a person before booking, then checks the page.](docs/langgraph/how-it-works.svg)](https://404-geniusnotfound.github.io/computer-use-agent-macos/langgraph/)
 
@@ -76,7 +78,7 @@ More detail is in [ARCHITECTURE.md](ARCHITECTURE.md) and `docs/`.
 | `src/` | The agent: perception, actuation, grounding, memory, governor, a small status HUD (Swift) |
 | `plugin/` | The packaged version: MCP server, Chrome extension, skills |
 | `examples/` | Small demos: drawing on a canvas, browser tasks, perception benchmarks |
-| `src/agent/` | The voice agent: spoken task to Gemini to checked steps |
+| `src/agent/` | The voice agent: `agent_v2.py` (current) and `voice_agent.py` (version 1, also holds the shared rules) |
 | `langgraph_agent/` | The LangGraph agent, with its own tests and test cases |
 | `tests/` | Test suite, mostly for the pieces that do not need a screen |
 
