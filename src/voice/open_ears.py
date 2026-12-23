@@ -12,7 +12,8 @@ Each reply is a JSON line. Text comes while the person is still speaking, and on
     {"id": 3, "text": "open"}
     {"id": 3, "text": "Open Spotify.", "final": true}
 
-To use another model, set MAC_AGENT_EARS to any name that onnx-asr knows. Whisper covers languages that Parakeet doesn't, such as Hindi:
+To use another model, set MAC_AGENT_EARS to any name that onnx-asr knows. Whisper covers more languages, such as Hindi,
+but took over 8 seconds a sentence in our test, against about a quarter of a second for Parakeet:
     MAC_AGENT_EARS=onnx-community/whisper-large-v3-turbo
 
     uv run --script src/voice/open_ears.py --file hello.wav
@@ -22,17 +23,30 @@ import os
 import sys
 import threading
 
-MODEL = os.environ.get("MAC_AGENT_EARS") or "nemo-parakeet-tdt-0.6b-v3"  # CC BY 4.0, 25 European languages
+# Parakeet Ultra: NVIDIA's Parakeet v3, trained further by Moondream. CC BY 4.0, English and 24 other European languages.
+ULTRA, FALLBACK = "maaaaat/parakeet-ultra-onnx", "nemo-parakeet-tdt-0.6b-v3"
+MODEL = os.environ.get("MAC_AGENT_EARS") or ULTRA
 QUANTIZATION = os.environ.get("MAC_AGENT_EARS_QUANTIZATION", "int8") or None
 RATE = 16_000
 SHORTEST, LONGEST, PAUSE = 0.3, 60, 0.4  # seconds: of sound worth reading, kept at most, between two readings
 
 
+def load():
+    """The chosen model. If the default can't be fetched, the original Parakeet v3 is used instead."""
+    import onnx_asr
+
+    try:
+        return MODEL, onnx_asr.load_model(MODEL, quantization=QUANTIZATION)
+    except Exception as error:
+        if MODEL != ULTRA:
+            raise
+        print(f"ears: {ULTRA} did not load ({error}), using {FALLBACK}", file=sys.stderr)
+        return FALLBACK, onnx_asr.load_model(FALLBACK, quantization=QUANTIZATION)
+
+
 class Ears:
     def __init__(self):
-        import onnx_asr
-
-        self.model = onnx_asr.load_model(MODEL, quantization=QUANTIZATION)
+        self.name, self.model = load()
 
     def __call__(self, sound, rate):
         return self.model.recognize(sound, sample_rate=rate).strip()
@@ -75,7 +89,7 @@ def serve(ears, source, out):
             work.notify()
 
     threading.Thread(target=read, daemon=True).start()
-    send(ready=True, model=MODEL)
+    send(ready=True, model=getattr(ears, "name", ""))
     done, last = (None, 0), ""
     while True:
         with work:
@@ -110,9 +124,7 @@ def serve(ears, source, out):
 
 def main():
     if "--file" in sys.argv:
-        import onnx_asr
-
-        print(onnx_asr.load_model(MODEL, quantization=QUANTIZATION).recognize(sys.argv[sys.argv.index("--file") + 1]))
+        print(load()[1].recognize(sys.argv[sys.argv.index("--file") + 1]))
         return
     # Keep stdout for replies only: anything a library prints goes to stderr.
     out = os.fdopen(os.dup(1), "wb")
