@@ -6,6 +6,9 @@ on:
     paths: [src/agent/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, .github/workflows/agent-v2.yml]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 jobs:
   tests:
     strategy:
@@ -23,11 +26,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - {os: macos-latest, model: ""}
+          - {os: ubuntu-latest, model: ""}
+          - {os: ubuntu-latest, model: maaaaat/parakeet-ultra-onnx}
+          - {os: ubuntu-latest, model: onnx-community/whisper-large-v3-turbo}
     runs-on: ${{ matrix.os }}
+    env:
+      MAC_AGENT_EARS: ${{ matrix.model }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      - run: curl -s "https://huggingface.co/api/models/maaaaat/parakeet-ultra-onnx" | head -c 400
       - name: Phonon speaks and the open model writes it down
         run: uv run --no-project --python 3.12 tests/voice_loop.py
   panel:

@@ -22,7 +22,7 @@ import os
 import sys
 import threading
 
-MODEL = os.environ.get("MAC_AGENT_EARS", "nemo-parakeet-tdt-0.6b-v3")  # CC BY 4.0, 25 European languages
+MODEL = os.environ.get("MAC_AGENT_EARS") or "nemo-parakeet-tdt-0.6b-v3"  # CC BY 4.0, 25 European languages
 QUANTIZATION = os.environ.get("MAC_AGENT_EARS_QUANTIZATION", "int8") or None
 RATE = 16_000
 SHORTEST, LONGEST, PAUSE = 0.3, 60, 0.4  # seconds: of sound worth reading, kept at most, between two readings
