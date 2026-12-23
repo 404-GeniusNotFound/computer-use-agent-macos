@@ -8,7 +8,7 @@ Tell your Mac what to do in plain words, and it does it: it opens the app, moves
 
 ## Things you can ask
 
-Say these to the small floating voice panel (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/agent_v2.py`](src/agent/agent_v2.py): Antigravity reads the screen and picks the steps, and this project checks each one before running it. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
+Say these to the small floating voice panel (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/agent_v2.py`](src/agent/agent_v2.py): Antigravity reads the screen and picks the steps, and this project checks each one before running it. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. You can also talk to it while it works ("no, the second one"), and a follow-up remembers the last task. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
 
 | Say this | What it does |
 |---|---|

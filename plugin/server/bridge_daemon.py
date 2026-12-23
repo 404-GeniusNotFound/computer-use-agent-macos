@@ -1652,6 +1652,8 @@ class ChromeBridgeDaemon:
             elif agent.waiting:
                 agent.answer(q)
                 reply = ""  # the agent speaks for itself once it has heard the answer
+            elif hasattr(agent, "steer") and agent.steer(q):
+                reply = "Okay."  # version 2 takes it into account in the task that is running
             else:
                 reply = "I'm still on the last task. Say stop if you want me to leave it."
             return {"ok": True, "intent": "agent_reply", "spoken_response": reply,
