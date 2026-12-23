@@ -22,7 +22,9 @@ final class Bubble {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        panel.contentView = NSHostingView(rootView: BubbleView(model: model))
+        let view = NSHostingView(rootView: BubbleView(model: model))
+        view.sizingOptions = []  // otherwise a long message resizes and moves the panel
+        panel.contentView = view
         return panel
     }()
 
@@ -82,6 +84,8 @@ private struct BubbleView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.2)))
+        .padding(1)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .accessibilityElement(children: .combine)
     }

@@ -56,7 +56,9 @@ echo "5. Nothing takes the text: it is left on the clipboard"
 pkill -x TextEdit
 open -a Finder
 sleep 1
-"$OUT/hold_key" 49 1 control shift; sleep 4
+"$OUT/hold_key" 49 1 control shift
+wait_for "dictation: notTaken" 1 30
+sleep 0.5
 screencapture -x "$OUT/not-pasted.png" || true
 pbpaste | grep -qi "design team"
 echo "All passed"
