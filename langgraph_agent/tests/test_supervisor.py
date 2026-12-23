@@ -40,3 +40,10 @@ async def test_a_crash_after_a_step_is_never_repeated():
 async def test_a_refusal_by_the_person_is_final():
     final, runs = await run((0, (False, "Okay, I left it.")))
     assert (final["answer"], runs) == ("Okay, I left it.", 1)
+
+
+async def test_out_of_quota_is_not_tried_again():
+    error = RuntimeError("limit reached")
+    error.retry = False
+    final, runs = await run((0, error))
+    assert (final["answer"], runs) == ("limit reached", 1)

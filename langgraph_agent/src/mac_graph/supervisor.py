@@ -45,7 +45,7 @@ def build_supervisor(worker: Worker, checkpointer: Any | None = None):
             worked, message = await asyncio.to_thread(worker.run, state["goal"])
             crashed = False
         except Exception as exc:  # Antigravity stopped, or was stopped
-            worked, message, crashed = False, str(exc), True
+            worked, message, crashed = False, str(exc), getattr(exc, "retry", True)  # not when signed out or out of quota
         return {"tries": tries, "acted": worker.acted, "crashed": crashed, "status": "done" if worked else "failed", "answer": message,
                 "log": [f"work: try {tries}, {worker.acted} steps, {message}"]}
 

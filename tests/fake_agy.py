@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -19,6 +20,11 @@ def emit(event, **body):
 def option(name):
     return sys.argv[sys.argv.index(name) + 1]
 
+
+if sys.argv[1:] == ["usage", "--json"]:
+    bucket = {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.954, "reset_time": "2026-12-08T05:01:45Z"}
+    print(json.dumps({"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [bucket]}]}}}))
+    sys.exit()
 
 script = json.loads(os.environ["FAKE_AGY_SCRIPT"])
 if "record" in script:
@@ -54,6 +60,14 @@ turns = script["turns"]
 for line in sys.stdin:
     assert json.loads(line)["event"] == "user"
     for step in (turns.pop(0) if turns else []):
+        if "say_nothing" in step:  # it hangs
+            time.sleep(60)
+        if "trouble" in step:  # an error that it goes on retrying
+            emit("step_update", step_update={"step_type": "error_message", "state": "DONE", "error": step["trouble"]})
+            continue
+        if "fails" in step:
+            emit("result", result={"status": "ERROR", "response": "", "error": step["fails"]})
+            break
         if "native" in step:  # a built-in tool, which the agent must never be able to use
             emit("step_update", step_update={"step_type": "tool", "state": "ACTIVE", "tool_name": step["native"]})
             continue
@@ -61,4 +75,5 @@ for line in sys.stdin:
         emit("step_update", step_update={"step_type": "tool", "state": "ACTIVE", "tool_name": "call_mcp_tool", "tool_info": {
             "name": "call_mcp_tool", "parameters": {"ServerName": "mac", "ToolName": step["tool"], "Arguments": step.get("with", {})}}})
         ask("tools/call", name=step["tool"], arguments=step.get("with", {}))
-    emit("result", result={"status": "SUCCESS", "response": "ok"})
+    else:
+        emit("result", result={"status": "SUCCESS", "response": "ok"})

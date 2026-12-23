@@ -804,10 +804,16 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         }
         // Minimum word count filter: single phantom syllables are rejected
         let words = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-        guard words.count >= (expectsAnswer ? 1 : SpeechRecognizerManager.minDirectiveWordCount) else {
+        guard words.count >= (expectsAnswer || saysStop(trimmed) ? 1 : SpeechRecognizerManager.minDirectiveWordCount) else {
             return false
         }
         return true
+    }
+
+    /// "Stop" is one word, and it can't wait for the usual pause.
+    func saysStop(_ transcript: String) -> Bool {
+        let words = transcript.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
+        return !words.isEmpty && words.count <= 3 && words.contains { ["stop", "cancel", "abort"].contains($0) }
     }
 
     // Allows tests to verify sanity gate logic with controlled peak RMS
@@ -929,7 +935,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             self.silenceTimer?.invalidate()
-            let threshold = max(0.8, min(4.0, self.vadSilenceThreshold))
+            let threshold = saysStop(trimmed) ? 0.5 : max(0.8, min(4.0, self.vadSilenceThreshold))
             self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold, repeats: false) { [weak self] _ in
                 guard let self = self else { return }
                 let elapsed = Date().timeIntervalSince(self.lastVoiceActivityTime)
@@ -2195,6 +2201,8 @@ func runSelfTests() -> Int32 {
     speechManager.setSimulatedPeakRMS(0.050)
     assert(!speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: Single phantom syllable must be rejected even with high RMS")
     assert(speechManager.isValidDirective(transcript: "Open terminal"), "FAIL: Valid directive must pass sanity gate")
+    assert(speechManager.isValidDirective(transcript: "Stop."), "FAIL: Stop must pass although it is one word")
+    assert(!speechManager.saysStop("Stop at the second shop"), "FAIL: a longer sentence is not a plain stop")
     print("✓ Test 5: SFSpeechRecognizer & AudioEngine Configuration PASSED")
 
     // Test 6: Bridge IPC Serialization

@@ -1642,8 +1642,12 @@ class ChromeBridgeDaemon:
 
         # 0. A task or a question in progress: this is an answer, or a request to stop
         agent = self.voice_agent
-        stop = bool(re.fullmatch(r"(please )?(stop|cancel|abort|never mind)( it| that| now| please)?[.!]?", lower_q))
+        said = " ".join(re.findall(r"[a-z']+", lower_q))
+        stop = bool(re.fullmatch(r"(please )?(stop|cancel|abort|never mind)( it| that| now| please)?", said))
         busy = agent is not None and agent.busy()
+        if busy:  # while it works, a wrong stop costs less than a missed one
+            stop = stop or bool(re.fullmatch(r"((no|wait|hey|ok|okay|please|just) )*(stop|cancel|abort|hold on|wait|never mind)"
+                                             r"( (it|that|this|now|please|stop|everything|the task|right now|doing that))*", said))
         if stop or busy:
             if stop:
                 reply = "" if busy else "Nothing is running."
@@ -1661,7 +1665,7 @@ class ChromeBridgeDaemon:
 
         # Version 2 does plain commands itself, with its own checks. The rules below click without asking first.
         if re.match(r"(?:please\s+)?(?:click|press|tap|select|hit|go\s+to|navigate\s+to|open|launch)\b", lower_q):
-            agent = self.voice_agent_for(payload)
+            agent = self.voice_agent_for(payload, needs_gemini=False)
             if hasattr(agent, "steer") and agent.start(q):
                 return {"ok": True, "intent": "agent_task", "spoken_response": "",
                         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
@@ -1836,8 +1840,9 @@ class ChromeBridgeDaemon:
             "latency_ms": round(latency_ms, 2)
         }
 
-    def voice_agent_for(self, payload: Dict[str, Any]):
-        """The Gemini agent that does spoken tasks, or None in tests or when `agy` is not installed."""
+    def voice_agent_for(self, payload: Dict[str, Any], needs_gemini: bool = True):
+        """The Gemini agent that does spoken tasks, or None in tests or when `agy` is not installed.
+        Version 2 does plain commands without Gemini, so for those it is returned either way."""
         if os.environ.get("ANTIGRAVITY_TESTING") or payload.get("test_mode") or payload.get("dry_run"):
             return None
         if self.voice_agent is None:
@@ -1857,10 +1862,13 @@ class ChromeBridgeDaemon:
                 say=lambda text: voice_agent.panel("/speak", text=text),
                 ask=lambda text: voice_agent.panel("/ask", text=text),
                 log=lambda line: print(line, flush=True))
-            if not agent.brain.available():
+            if not agent.brain.available() and not hasattr(agent, "steer"):
                 return None
             self.voice_agent = agent
-            threading.Thread(target=agent.brain.start, daemon=True).start()  # warm Gemini up for the first task
+            if agent.brain.available():
+                threading.Thread(target=agent.brain.start, daemon=True).start()  # warm Gemini up for the first task
+        if needs_gemini and not self.voice_agent.brain.available():
+            return None
         return self.voice_agent
 
     def get_hud_status(self) -> Dict[str, Any]:
