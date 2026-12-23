@@ -26,9 +26,10 @@ screencapture -x "$OUT/before.png" || true
 printf 'what I had copied' | pbcopy
 
 echo "1. Hold the shortcut"
-"$OUT/hold_key" 49 1.5 control shift & sleep 0.8
+"$OUT/hold_key" 49 1.5 control shift & HELD=$!
+sleep 0.8
 screencapture -x "$OUT/listening.png" || true
-wait
+wait "$HELD"
 wait_for "dictation: pasted" 1 60
 document | tee "$OUT/held.txt"
 grep -qi "send the report to the design team by Friday" "$OUT/held.txt"

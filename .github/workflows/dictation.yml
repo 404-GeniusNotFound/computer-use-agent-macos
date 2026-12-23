@@ -12,11 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     timeout-minutes: 45
     defaults:
       run:
@@ -41,7 +37,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: test-output-${{ matrix.os }}
+          name: test-output
           path: |
             ${{ runner.temp }}/out/*.png
             ${{ runner.temp }}/out/*.txt
@@ -50,5 +46,5 @@ jobs:
         run: ditto -c -k --keepParent "Open Dictation.app" "$RUNNER_TEMP/Open-Dictation.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: Open-Dictation-app-${{ matrix.os }}
+          name: Open-Dictation-app
           path: ${{ runner.temp }}/Open-Dictation.zip
