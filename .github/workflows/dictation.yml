@@ -1,0 +1,41 @@
+name: dictation
+on:
+  push:
+    branches: [main]
+    paths: [dictation/**, .github/workflows/dictation.yml]
+  pull_request:
+    paths: [dictation/**, .github/workflows/dictation.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: dictation
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the app
+        run: ./build.sh
+      - name: Unit tests
+        run: swift test
+      - name: Speech to text, and the whole app with TextEdit
+        run: tests/end_to_end.sh "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-output
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
+            dictation/Package.resolved
+      - name: Zip the app
+        run: ditto -c -k --keepParent "Open Dictation.app" "$RUNNER_TEMP/Open-Dictation.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Open-Dictation-app
+          path: ${{ runner.temp }}/Open-Dictation.zip
