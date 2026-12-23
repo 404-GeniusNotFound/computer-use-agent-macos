@@ -75,7 +75,12 @@ struct HUDConfig: Codable, Equatable {
     var mode: String                 // "single_shot" vs "conversational"
     var vadSilenceThreshold: Double  // 0.8s - 4.0s
     var activationSound: String      // "Tink", "Pop", "Bottle", "Purr", "Ping", "Submarine", "None"
-    var speechEngine: String         // "apple_on_device", "gemini_live"
+    var speechEngine: String         // one of speechEngines
+
+    static let speechEngines = [OpenEars.engineName, "apple_on_device", "gemini_live"]
+
+    /// Unknown names fall back to Apple's recognizer.
+    static func known(engine: String) -> String { speechEngines.contains(engine) ? engine : "apple_on_device" }
 
     static func defaultVoice() -> (identifier: String, name: String) {
         let allVoices = AVSpeechSynthesisVoice.speechVoices()
@@ -96,7 +101,7 @@ struct HUDConfig: Codable, Equatable {
         mode: String = "single_shot",
         vadSilenceThreshold: Double = 2.0,
         activationSound: String = "Tink",
-        speechEngine: String = "apple_on_device"
+        speechEngine: String = OpenEars.engineName
     ) {
         let defVoice = HUDConfig.defaultVoice()
         self.hotkey = hotkey
@@ -110,7 +115,7 @@ struct HUDConfig: Codable, Equatable {
         self.mode = mode
         self.vadSilenceThreshold = max(0.8, min(4.0, vadSilenceThreshold))
         self.activationSound = activationSound
-        self.speechEngine = (speechEngine == "gemini_live") ? "gemini_live" : "apple_on_device"
+        self.speechEngine = HUDConfig.known(engine: speechEngine)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -142,8 +147,8 @@ struct HUDConfig: Codable, Equatable {
         let rawVad = try container.decodeIfPresent(Double.self, forKey: .vadSilenceThreshold) ?? 2.0
         self.vadSilenceThreshold = max(0.8, min(4.0, rawVad))
         self.activationSound = try container.decodeIfPresent(String.self, forKey: .activationSound) ?? "Tink"
-        let rawEngine = try container.decodeIfPresent(String.self, forKey: .speechEngine) ?? "apple_on_device"
-        self.speechEngine = (rawEngine == "gemini_live") ? "gemini_live" : "apple_on_device"
+        let rawEngine = try container.decodeIfPresent(String.self, forKey: .speechEngine) ?? OpenEars.engineName
+        self.speechEngine = HUDConfig.known(engine: rawEngine)
     }
 
     static let `default` = HUDConfig()
@@ -222,9 +227,7 @@ final class HUDConfigManager: @unchecked Sendable {
             var draft = self.internalConfig
             modifier(&draft)
             draft.vadSilenceThreshold = max(0.8, min(4.0, draft.vadSilenceThreshold))
-            if draft.speechEngine != "gemini_live" {
-                draft.speechEngine = "apple_on_device"
-            }
+            draft.speechEngine = HUDConfig.known(engine: draft.speechEngine)
             self.internalConfig = draft
             self.writeToDisk(draft)
             updatedConfig = draft

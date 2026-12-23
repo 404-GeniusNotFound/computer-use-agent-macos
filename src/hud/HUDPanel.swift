@@ -734,6 +734,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private(set) var isRecording = false
+    private var usingOpenModel = false
     private(set) var latestTranscript: String = ""
     private(set) var latestRMS: Float = 0.0
     private(set) var peakRMS: Float = 0.0
@@ -781,6 +782,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         let config = (notification.object as? HUDConfig) ?? HUDConfigManager.shared.config
         self.vadSilenceThreshold = config.vadSilenceThreshold
         self.currentSpeechEngine = config.speechEngine
+        if config.speechEngine == OpenEars.engineName { OpenEars.shared.start() }
     }
 
     func requestAuthorization(completion: @escaping (Bool) -> Void) {
@@ -825,6 +827,10 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         recognitionTask?.cancel()
         recognitionTask = nil
 
+        usingOpenModel = currentSpeechEngine == OpenEars.engineName && OpenEars.shared.isReady
+        if usingOpenModel { return try startWithOpenModel() }
+        if currentSpeechEngine == OpenEars.engineName { OpenEars.shared.start() }  // still loading, or it stopped: Apple listens this time
+
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         if #available(macOS 13.0, *) {
@@ -858,42 +864,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
 
             if let result = result {
                 let text = result.bestTranscription.formattedString
-                self.latestTranscript = text
-                DispatchQueue.main.async {
-                    self.onInterimTranscript?(text)
-
-                    // Audio RMS Gated Silence Detector:
-                    // Dynamically bound to vadSilenceThreshold (0.8s - 4.0s).
-                    // Audio RMS gating prevents brief mid-sentence pauses from prematurely triggering submission.
-                    // Minimum word count and RMS energy gate (< 0.025 RMS) prevent spurious ambient noise submissions.
-                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        self.silenceTimer?.invalidate()
-                        let threshold = max(0.8, min(4.0, self.vadSilenceThreshold))
-                        self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold, repeats: false) { [weak self] _ in
-                            guard let self = self else { return }
-                            let elapsed = Date().timeIntervalSince(self.lastVoiceActivityTime)
-                            // If user is actively making sound or voiced recently (< 70% threshold elapsed), postpone
-                            if self.latestRMS >= SpeechRecognizerManager.minAudioRMSEnergyThreshold || elapsed < (threshold * 0.70) {
-                                self.silenceTimer?.invalidate()
-                                self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold * 0.40, repeats: false) { [weak self] _ in
-                                    guard let self = self else { return }
-                                    if self.isValidDirective(transcript: self.latestTranscript) {
-                                        self.onSilenceDetected?()
-                                    } else {
-                                        print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
-                                    }
-                                }
-                            } else {
-                                if self.isValidDirective(transcript: self.latestTranscript) {
-                                    self.onSilenceDetected?()
-                                } else {
-                                    print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
-                                }
-                            }
-                        }
-                    }
-                }
+                DispatchQueue.main.async { self.heard(text) }
                 if result.isFinal {
                     DispatchQueue.main.async {
                         if self.isValidDirective(transcript: text) {
@@ -915,16 +886,90 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         }
     }
 
+    /// The same microphone, with the open model in src/voice/open_ears.py doing the listening.
+    private func startWithOpenModel() throws {
+        OpenEars.shared.begin()
+        OpenEars.shared.onText = { [weak self] text in
+            guard let self = self, self.isRecording else { return }
+            self.heard(text)
+        }
+        let inputNode = audioEngine.inputNode
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputNode.outputFormat(forBus: 0)) { [weak self] (buffer, _) in
+            OpenEars.shared.hear(buffer)
+            self?.computeRMS(buffer: buffer)
+        }
+        audioEngine.prepare()
+        try audioEngine.start()
+        isRecording = true
+        lastVoiceActivityTime = Date()
+    }
+
+    /// Stop the microphone and hand over everything that was said, including the last words.
+    func finish(_ completion: @escaping (String) -> Void) {
+        let soFar = latestTranscript
+        guard usingOpenModel else {
+            stopRecording()
+            return completion(soFar)
+        }
+        guard isRecording else { return }  // already finishing: Return and a pause can come together
+        stopMicrophone()
+        OpenEars.shared.end { completion($0 ?? soFar) }
+    }
+
+    /// The words so far, from either engine. Submits them once the person has been quiet for long enough.
+    private func heard(_ text: String) {
+        latestTranscript = text
+        onInterimTranscript?(text)
+
+        // Audio RMS Gated Silence Detector:
+        // Dynamically bound to vadSilenceThreshold (0.8s - 4.0s).
+        // Audio RMS gating prevents brief mid-sentence pauses from prematurely triggering submission.
+        // Minimum word count and RMS energy gate (< 0.025 RMS) prevent spurious ambient noise submissions.
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            self.silenceTimer?.invalidate()
+            let threshold = max(0.8, min(4.0, self.vadSilenceThreshold))
+            self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold, repeats: false) { [weak self] _ in
+                guard let self = self else { return }
+                let elapsed = Date().timeIntervalSince(self.lastVoiceActivityTime)
+                // If user is actively making sound or voiced recently (< 70% threshold elapsed), postpone
+                if self.latestRMS >= SpeechRecognizerManager.minAudioRMSEnergyThreshold || elapsed < (threshold * 0.70) {
+                    self.silenceTimer?.invalidate()
+                    self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold * 0.40, repeats: false) { [weak self] _ in
+                        guard let self = self else { return }
+                        if self.isValidDirective(transcript: self.latestTranscript) {
+                            self.onSilenceDetected?()
+                        } else {
+                            print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
+                        }
+                    }
+                } else {
+                    if self.isValidDirective(transcript: self.latestTranscript) {
+                        self.onSilenceDetected?()
+                    } else {
+                        print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
+                    }
+                }
+            }
+        }
+    }
+
     func stopRecording() {
         guard isRecording else { return }
-        silenceTimer?.invalidate()
-        silenceTimer = nil
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        stopMicrophone()
+        if usingOpenModel { OpenEars.shared.cancel() }
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
+    }
+
+    private func stopMicrophone() {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
         isRecording = false
     }
 
@@ -1752,6 +1797,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         PhononVoice.shared.start()
+        if HUDConfigManager.shared.config.speechEngine == OpenEars.engineName { OpenEars.shared.start() }
         // Run as accessory (no dock icon, never steals main focus)
         NSApp.setActivationPolicy(.accessory)
 
@@ -1920,12 +1966,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishVoiceRecognition() {
         NSSound(named: "Pop")?.play()
-        let transcript = SpeechRecognizerManager.shared.latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        SpeechRecognizerManager.shared.stopRecording()
-        if !transcript.isEmpty {
-            submitTranscript(text: transcript)
-        } else {
-            panel.dismiss(animated: true)
+        SpeechRecognizerManager.shared.finish { [weak self] heard in
+            guard let self = self else { return }
+            let transcript = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !transcript.isEmpty {
+                self.submitTranscript(text: transcript)
+            } else {
+                self.panel.dismiss(animated: true)
+            }
         }
     }
 
@@ -2177,7 +2225,10 @@ func runSelfTests() -> Int32 {
     assert(configMgr.config.vadSilenceThreshold == 4.0, "FAIL: vadSilenceThreshold max clamping failed")
 
     // Test speechEngine property & persistence
-    assert(configMgr.config.speechEngine == "apple_on_device" || configMgr.config.speechEngine == "gemini_live", "FAIL: speechEngine invalid initial value")
+    assert(HUDConfig.speechEngines.contains(configMgr.config.speechEngine), "FAIL: speechEngine invalid initial value")
+    let initialEngine = configMgr.config.speechEngine
+    configMgr.update { $0.speechEngine = OpenEars.engineName }
+    assert(configMgr.config.speechEngine == OpenEars.engineName, "FAIL: speechEngine failed to update to the open model")
     configMgr.update { $0.speechEngine = "gemini_live" }
     assert(configMgr.config.speechEngine == "gemini_live", "FAIL: speechEngine failed to update to gemini_live")
     configMgr.update { $0.speechEngine = "invalid_unknown_engine" }
@@ -2201,7 +2252,7 @@ func runSelfTests() -> Int32 {
     assert(postDeleteKey == nil, "FAIL: Key should be nil after deletion")
 
     // Restore mode, threshold, and speechEngine
-    configMgr.update { $0.mode = initialMode; $0.vadSilenceThreshold = 2.0; $0.speechEngine = "apple_on_device" }
+    configMgr.update { $0.mode = initialMode; $0.vadSilenceThreshold = 2.0; $0.speechEngine = initialEngine }
     print("✓ Test 7: HUDConfig Codable, Clamping & Atomic Persistence PASSED")
 
     // Test 8: Dynamic VAD Silence Threshold & SpeechRecognizerManager Binding
@@ -2252,7 +2303,7 @@ func runSelfTests() -> Int32 {
 
     // Speech Engine Card Invariants
     assert(vc.speechEngineSegmentedControl != nil, "FAIL: Speech engine segmented control missing")
-    assert(vc.speechEngineSegmentedControl.segmentCount == 2, "FAIL: Speech engine must have 2 segments")
+    assert(vc.speechEngineSegmentedControl.segmentCount == 3, "FAIL: Speech engine must have 3 segments")
     assert(vc.speechEngineSegmentedControl.label(forSegment: 0)?.contains("Apple On-Device") == true, "FAIL: Segment 0 must be Apple On-Device")
     assert(vc.speechEngineSegmentedControl.label(forSegment: 1)?.contains("Gemini Intelligence") == true, "FAIL: Segment 1 must be Gemini Intelligence")
 

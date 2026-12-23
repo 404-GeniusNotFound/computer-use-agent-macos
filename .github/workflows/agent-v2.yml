@@ -1,9 +1,9 @@
 name: agent v2
 on:
   push:
-    paths: [src/agent/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, .github/workflows/agent-v2.yml]
+    paths: [src/agent/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, .github/workflows/agent-v2.yml]
   pull_request:
-    paths: [src/agent/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, .github/workflows/agent-v2.yml]
+    paths: [src/agent/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, .github/workflows/agent-v2.yml]
 permissions:
   contents: read
 jobs:
@@ -17,5 +17,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pytest
-      - run: python -m pytest -q tests/test_agent_v2.py tests/test_voice_agent.py
+      - run: pip install pytest numpy
+      - run: python -m pytest -q tests/test_agent_v2.py tests/test_voice_agent.py tests/test_open_ears.py
+  voice:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Phonon speaks and the open model writes it down
+        run: uv run --no-project --python 3.12 tests/voice_loop.py
+  panel:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash bin/build_hud.sh

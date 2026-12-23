@@ -242,7 +242,7 @@ final class SettingsViewController: NSViewController {
         engineTitle.frame = NSRect(x: 54, y: 20, width: 276, height: 18)
         speechEngineCard.addSubview(engineTitle)
 
-        speechEngineSegmentedControl = NSSegmentedControl(labels: ["Apple On-Device", "Gemini Intelligence"], trackingMode: .selectOne, target: self, action: #selector(speechEngineChanged(_:)))
+        speechEngineSegmentedControl = NSSegmentedControl(labels: ["Apple On-Device", "Gemini Intelligence", "Open"], trackingMode: .selectOne, target: self, action: #selector(speechEngineChanged(_:)))
         speechEngineSegmentedControl.frame = NSRect(x: 14, y: 55, width: 316, height: 26)
         speechEngineSegmentedControl.segmentStyle = .texturedRounded
         let symConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
@@ -252,7 +252,10 @@ final class SettingsViewController: NSViewController {
         if let geminiImg = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Gemini")?.withSymbolConfiguration(symConfig) {
             speechEngineSegmentedControl.setImage(geminiImg, forSegment: 1)
         }
-        speechEngineSegmentedControl.setAccessibilityLabel("Speech Engine Selector: Apple On-Device vs Gemini Intelligence")
+        for (segment, width) in [118.0, 136.0, 60.0].enumerated() {
+            speechEngineSegmentedControl.setWidth(width, forSegment: segment)
+        }
+        speechEngineSegmentedControl.setAccessibilityLabel("Speech Engine Selector: Apple On-Device, Gemini Intelligence or an open model on this Mac")
         speechEngineCard.addSubview(speechEngineSegmentedControl)
 
         speechEngineDescriptionLabel = makeLabel(text: "", font: .systemFont(ofSize: 10, weight: .regular), color: .clear)
@@ -549,7 +552,7 @@ final class SettingsViewController: NSViewController {
 
         // 1. Speech Engine
         let engine = config.speechEngine
-        speechEngineSegmentedControl.selectedSegment = (engine == "gemini_live") ? 1 : 0
+        speechEngineSegmentedControl.selectedSegment = (engine == "gemini_live") ? 1 : (engine == OpenEars.engineName ? 2 : 0)
 
         // 2. Keychain Gemini Key
         if let key = loadGeminiKeyFromKeychain(), !key.isEmpty {
@@ -749,7 +752,7 @@ final class SettingsViewController: NSViewController {
     // MARK: - Action Handlers
 
     @objc private func speechEngineChanged(_ sender: NSSegmentedControl) {
-        let engine = (sender.selectedSegment == 1) ? "gemini_live" : "apple_on_device"
+        let engine = ["apple_on_device", "gemini_live", OpenEars.engineName][max(0, sender.selectedSegment)]
         HUDConfigManager.shared.update {
             $0.speechEngine = engine
         }

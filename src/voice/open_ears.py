@@ -1,0 +1,124 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["onnx-asr[cpu,hub]==0.13.0"]
+# ///
+"""Turns speech into text for the voice panel with an open model, on this Mac's CPU. No sound leaves the Mac.
+
+The panel keeps this process running and sends one JSON line per message:
+    {"id": 3, "rate": 48000, "bytes": 4096}    followed by that many bytes of mono float32 sound
+    {"id": 3, "end": true}                     nothing more is coming for this one
+    {"cancel": 3}
+Each reply is a JSON line. Text comes while the person is still speaking, and once more at the end:
+    {"id": 3, "text": "open"}
+    {"id": 3, "text": "Open Spotify.", "final": true}
+
+To use another model, set MAC_AGENT_EARS to any name that onnx-asr knows. Whisper covers languages that Parakeet doesn't, such as Hindi:
+    MAC_AGENT_EARS=onnx-community/whisper-large-v3-turbo
+
+    uv run --script src/voice/open_ears.py --file hello.wav
+"""
+import json
+import os
+import sys
+import threading
+
+MODEL = os.environ.get("MAC_AGENT_EARS", "nemo-parakeet-tdt-0.6b-v3")  # CC BY 4.0, 25 European languages
+QUANTIZATION = os.environ.get("MAC_AGENT_EARS_QUANTIZATION", "int8") or None
+RATE = 16_000
+SHORTEST, LONGEST, PAUSE = 0.3, 60, 0.4  # seconds: of sound worth reading, kept at most, between two readings
+
+
+class Ears:
+    def __init__(self):
+        import onnx_asr
+
+        self.model = onnx_asr.load_model(MODEL, quantization=QUANTIZATION)
+
+    def __call__(self, sound, rate):
+        return self.model.recognize(sound, sample_rate=rate).strip()
+
+
+def serve(ears, source, out):
+    """Read sound as it arrives, and read out what has been said so far whenever there is time."""
+    import numpy as np
+
+    work = threading.Condition()
+    state = {"id": None, "rate": RATE, "parts": [], "size": 0, "end": False, "closed": False}
+
+    def send(**reply):
+        out.write(json.dumps(reply).encode() + b"\n")
+        out.flush()
+
+    def read():
+        while line := source.readline():
+            try:
+                message = json.loads(line)
+                sound = source.read(int(message.get("bytes", 0)))
+                with work:
+                    if "cancel" in message:
+                        if state["id"] == message["cancel"]:
+                            state.update(id=None, parts=[], size=0, end=False)
+                        continue
+                    if state["id"] != message["id"]:
+                        state.update(id=message["id"], parts=[], size=0, end=False)
+                    if sound:
+                        state["rate"] = int(message["rate"])
+                        if state["size"] < LONGEST * state["rate"]:
+                            state["parts"].append(np.frombuffer(sound, "<f4"))
+                            state["size"] += len(sound) // 4
+                    state["end"] = state["end"] or bool(message.get("end"))
+                    work.notify()
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                print(f"ears: skipped a bad message: {error}", file=sys.stderr)
+        with work:
+            state["closed"] = True
+            work.notify()
+
+    threading.Thread(target=read, daemon=True).start()
+    send(ready=True, model=MODEL)
+    done, last = (None, 0), ""
+    while True:
+        with work:
+            while True:
+                number, size, rate, end = state["id"], state["size"], state["rate"], state["end"]
+                if number is not None and (end or (size - (done[1] if done[0] == number else 0)) >= PAUSE * rate):
+                    break
+                if state["closed"]:
+                    return
+                work.wait()
+            sound = np.concatenate(state["parts"]) if state["parts"] else np.zeros(0, "f4")
+            if end:
+                state.update(id=None, parts=[], size=0, end=False)
+        if done[0] != number:
+            last = ""
+        done = (number, size)
+        text = ""
+        if len(sound) >= SHORTEST * rate:
+            try:
+                text = ears(sound, rate)
+            except Exception as error:  # one bad recording must not end the listening
+                print(f"ears: {error}", file=sys.stderr)
+                send(id=number, error=str(error))
+                if not end:
+                    continue
+        if end:
+            send(id=number, text=text or last, final=True)
+        elif text != last:
+            last = text
+            send(id=number, text=text)
+
+
+def main():
+    if "--file" in sys.argv:
+        import onnx_asr
+
+        print(onnx_asr.load_model(MODEL, quantization=QUANTIZATION).recognize(sys.argv[sys.argv.index("--file") + 1]))
+        return
+    # Keep stdout for replies only: anything a library prints goes to stderr.
+    out = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)
+    serve(Ears(), sys.stdin.buffer, out)
+
+
+if __name__ == "__main__":
+    main()
