@@ -1,6 +1,7 @@
 name: agent v2
 on:
   push:
+    branches: [main]
     paths: [src/agent/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, .github/workflows/agent-v2.yml]
   pull_request:
     paths: [src/agent/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, .github/workflows/agent-v2.yml]
