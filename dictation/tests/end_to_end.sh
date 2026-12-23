@@ -10,17 +10,19 @@ swiftc -o "$OUT/hold_key" tests/hold_key.swift
 say -o "$OUT/hello.wav" --data-format=LEI16@22050 "Please send the report to the design team by Friday."
 
 APP_PID=""
-trap '[ -n "$APP_PID" ] && kill "$APP_PID"; pkill -x TextEdit || true' EXIT
-wait_for() { for _ in $(seq "$3"); do [ "$(grep -c "$1" "$OUT/log.txt")" -ge "$2" ] && return; sleep 1; done; echo "Never saw '$1'"; cat "$OUT/log.txt"; exit 1; }
-document() { osascript -e 'tell application "TextEdit" to get text of document 1'; }
+trap 'cat "$OUT/log.txt"; [ -n "$APP_PID" ] && kill "$APP_PID"; pkill -x TextEdit || true' EXIT
+wait_for() { for _ in $(seq "$3"); do [ "$(grep -c "$1" "$OUT/log.txt")" -ge "$2" ] && return; sleep 1; done; echo "Never saw '$1'"; screencapture -x "$OUT/failed.png"; exit 1; }
+document() { "$OUT/hold_key" 1 0.05 command; sleep 1.5; cat "$OUT/note.txt"; }  # Command-S, then read the file
 
 : > "$OUT/log.txt"
 OPEN_DICTATION_SOUND="$OUT/hello.wav" "$APP" 2>> "$OUT/log.txt" &
 APP_PID=$!
 wait_for "dictation: ready" 1 600
 
-osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document'
-sleep 2
+echo > "$OUT/note.txt"
+open -a TextEdit "$OUT/note.txt"
+sleep 5
+screencapture -x "$OUT/before.png" || true
 printf 'what I had copied' | pbcopy
 
 echo "1. Hold the shortcut"
@@ -50,10 +52,10 @@ sleep 2
 [ "$(document | grep -oi "design team" | wc -l)" -eq 2 ]
 
 echo "5. Nothing takes the text: it is left on the clipboard"
-osascript -e 'tell application "TextEdit" to close every document saving no' -e 'tell application "Finder" to activate'
+pkill -x TextEdit
+open -a Finder
 sleep 1
 "$OUT/hold_key" 49 1 control shift; sleep 4
 screencapture -x "$OUT/not-pasted.png" || true
-cat "$OUT/log.txt"
 pbpaste | grep -qi "design team"
 echo "All passed"
