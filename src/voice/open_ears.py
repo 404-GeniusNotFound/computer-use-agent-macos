@@ -25,6 +25,7 @@ import threading
 
 # Parakeet Ultra: NVIDIA's Parakeet v3, trained further by Moondream. CC BY 4.0, English and 24 other European languages.
 ULTRA, FALLBACK = "maaaaat/parakeet-ultra-onnx", "nemo-parakeet-tdt-0.6b-v3"
+ULTRA_VERSION = "b21e41758e4fdcfeb90a7a9020db8728aa3a9b6d"  # the exact files that were tested
 MODEL = os.environ.get("MAC_AGENT_EARS") or ULTRA
 QUANTIZATION = os.environ.get("MAC_AGENT_EARS_QUANTIZATION", "int8") or None
 RATE = 16_000
@@ -36,7 +37,7 @@ def load():
     import onnx_asr
 
     try:
-        return MODEL, onnx_asr.load_model(MODEL, quantization=QUANTIZATION)
+        return MODEL, onnx_asr.load_model(MODEL, quantization=QUANTIZATION, revision=ULTRA_VERSION if MODEL == ULTRA else None)
     except Exception as error:
         if MODEL != ULTRA:
             raise

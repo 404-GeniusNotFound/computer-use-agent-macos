@@ -37,7 +37,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: curl -s https://huggingface.co/api/models/maaaaat/parakeet-ultra-onnx | jq '{sha, lastModified, siblings}'
       - name: Phonon speaks and the open model writes it down
         run: uv run --no-project --python 3.12 tests/voice_loop.py
   panel:
