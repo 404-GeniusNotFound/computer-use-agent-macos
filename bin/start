@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Sets up and starts version 2 of the agent on a Mac. Safe to run again: it skips what is already done.
+#   ./bin/start            check everything, try one task, then start the voice panel
+#   ./bin/start --check    only check, and say how to fix what is missing
+#   ./bin/start --type     talk to it by typing, without the voice panel
+set -euo pipefail
+cd "$(dirname "$0")/.."
+UV="$(command -v uv || true)"
+for place in "$HOME/.local/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
+    if [ -z "$UV" ] && [ -x "$place" ]; then UV="$place"; fi
+done
+if [ -z "$UV" ]; then
+    echo "First install uv, which brings the right Python and the voice models:"
+    echo
+    echo "    curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo
+    echo "Then run ./bin/start again."
+    exit 1
+fi
+# The Python that comes with macOS is too old for the Mac tools.
+exec "$UV" run --quiet --no-project --python 3.12 bin/start.py "$@"

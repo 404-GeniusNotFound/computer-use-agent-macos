@@ -1854,14 +1854,14 @@ class ChromeBridgeDaemon:
             except ImportError as e:
                 logger.debug(f"Voice agent unavailable: {e}")
                 return None
-            engine = voice_agent.VoiceAgent
+            engine, more = voice_agent.VoiceAgent, {}
             if os.environ.get("MAC_AGENT_ENGINE", "v2") != "v1":  # MAC_AGENT_ENGINE=v1 goes back to the first version
                 import agent_v2
-                engine = agent_v2.AgentV2
+                engine, more = agent_v2.AgentV2, {"show": agent_v2.Display(voice_agent.panel)}
             agent = engine(
                 say=lambda text: voice_agent.panel("/speak", text=text),
                 ask=lambda text: voice_agent.panel("/ask", text=text),
-                log=lambda line: print(line, flush=True))
+                log=lambda line: print(line, flush=True), **more)
             if not agent.brain.available() and not hasattr(agent, "steer"):
                 return None
             self.voice_agent = agent
@@ -2119,6 +2119,8 @@ def main():
         daemon.start(background=False)
     except KeyboardInterrupt:
         print("\nStopping bridge daemon...")
+        if daemon.voice_agent is not None:
+            daemon.voice_agent.close()
         daemon.stop()
 
 

@@ -291,6 +291,27 @@ class TestAsking(unittest.TestCase):
         self.assertFalse(task.call("finish", {"say": "Sent.", "evidence": "Delivered"})[1])
 
 
+class TestDisplay(unittest.TestCase):
+    def test_the_panel_shows_each_step_and_then_goes_away(self):
+        shown = []
+        agent, *_ = begin(screen(text="page"))
+        agent.show = lambda **what: shown.append(what)
+        agent.start("go to example.com")
+        agent.thread.join(5)
+        self.assertEqual(shown, [{"text": "Thinking"}, {"text": "Opening example.com"}, {"done": 1.5}])
+
+    def test_a_slow_panel_does_not_slow_the_task(self):
+        sent = []
+        display = v2.Display(lambda path, **what: (time.sleep(0.3), sent.append(what)))
+        started = time.time()
+        for number in range(20):
+            display(text=str(number))
+        self.assertLess(time.time() - started, 0.1)
+        time.sleep(1)
+        self.assertEqual(sent[-1], {"text": "19"})
+        self.assertLess(len(sent), 4)
+
+
 class TestStopping(unittest.TestCase):
     def test_a_call_from_a_stopped_task_does_nothing_even_after_a_new_task_began(self):
         both = [mark(1, "A"), mark(2, "B")]

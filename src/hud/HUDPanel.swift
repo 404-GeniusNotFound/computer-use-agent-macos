@@ -1180,19 +1180,14 @@ class GlobalHotkeyManager {
     var onEscapePressed: (() -> Void)?
     var onReturnPressed: (() -> Void)?
 
-    private var commandSpaceRef: EventHotKeyRef?
+    private var chosenRef: EventHotKeyRef?
+    private var chosen = ""
     private var optionSpaceRef: EventHotKeyRef?
-    private var controlSpaceRef: EventHotKeyRef?
     private var escapeRef: EventHotKeyRef?
     private var localMonitor: Any?
     private var globalMonitor: Any?
 
     func registerHotkeys() {
-        let hotKeyID1 = EventHotKeyID(signature: OSType(0x41475631), id: 1) // AGV1 (Option+Space)
-        let hotKeyID2 = EventHotKeyID(signature: OSType(0x41475632), id: 2) // AGV2 (Escape)
-        let hotKeyID3 = EventHotKeyID(signature: OSType(0x41475633), id: 3) // AGV3 (Control+Space)
-        let hotKeyID4 = EventHotKeyID(signature: OSType(0x41475634), id: 4) // AGV4 (Command+Space)
-
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
 
@@ -1203,7 +1198,7 @@ class GlobalHotkeyManager {
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hkID)
 
             DispatchQueue.main.async {
-                if hkID.id == 1 || hkID.id == 3 || hkID.id == 4 {
+                if hkID.id == 1 || hkID.id == 4 {
                     manager.onOptionSpacePressed?()
                 } else if hkID.id == 2 {
                     manager.onEscapePressed?()
@@ -1212,17 +1207,12 @@ class GlobalHotkeyManager {
             return noErr
         }, 1, &eventType, selfPtr, nil)
 
-        // Command+Space (keyCode 49, cmdKey = 0x0100) - Default hotkey
-        RegisterEventHotKey(UInt32(49), UInt32(cmdKey), hotKeyID4, GetApplicationEventTarget(), 0, &commandSpaceRef)
-
-        // Option+Space (kVK_Space = 49, optionKey = 0x0800)
-        RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), hotKeyID1, GetApplicationEventTarget(), 0, &optionSpaceRef)
-
-        // Control+Space (kVK_Space = 49, controlKey = 0x1000) - Never conflicts with Siri (Cmd+Space)
-        RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey), hotKeyID3, GetApplicationEventTarget(), 0, &controlSpaceRef)
-
-        // Esc Emergency Kill Switch (kVK_Escape = 53, no modifiers)
-        RegisterEventHotKey(UInt32(kVK_Escape), 0, hotKeyID2, GetApplicationEventTarget(), 0, &escapeRef)
+        // Option+Space always works, because Spotlight may already own Command+Space (keyCode 49, cmdKey = 0x0100)
+        RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), EventHotKeyID(signature: OSType(0x41475631), id: 1), GetApplicationEventTarget(), 0, &optionSpaceRef)
+        registerChosenShortcut()
+        NotificationCenter.default.addObserver(forName: HUDConfigManager.configDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.registerChosenShortcut()
+        }
 
         // NSEvent local backup monitor
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -1247,29 +1237,48 @@ class GlobalHotkeyManager {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Esc
                 DispatchQueue.main.async {
+                    guard self?.holdsEscape == true else { return }
                     self?.onEscapePressed?()
                 }
             }
         }
     }
 
-    func unregisterHotkeys() {
-        if let ref = commandSpaceRef {
+    /// The shortcut picked in the settings, in addition to Option+Space.
+    private func registerChosenShortcut() {
+        let wanted = HUDConfigManager.shared.config.hotkey
+        guard wanted != chosen else { return }
+        if let ref = chosenRef { UnregisterEventHotKey(ref) }
+        chosenRef = nil
+        chosen = wanted
+        let keys = ["command_space": cmdKey, "control_space": controlKey, "command_shift_space": cmdKey | shiftKey]
+        guard let modifiers = keys[wanted] else { return }  // Option+Space is already there
+        RegisterEventHotKey(UInt32(kVK_Space), UInt32(modifiers), EventHotKeyID(signature: OSType(0x41475634), id: 4), GetApplicationEventTarget(), 0, &chosenRef)
+    }
+
+    var holdsEscape: Bool { escapeRef != nil }
+
+    /// Escape stops the agent while the panel shows or a task runs. The rest of the time it belongs to the other apps.
+    func holdEscape(_ hold: Bool) {
+        if hold && escapeRef == nil {
+            RegisterEventHotKey(UInt32(kVK_Escape), 0, EventHotKeyID(signature: OSType(0x41475632), id: 2), GetApplicationEventTarget(), 0, &escapeRef)
+        } else if !hold, let ref = escapeRef {
             UnregisterEventHotKey(ref)
-            commandSpaceRef = nil
+            escapeRef = nil
+        }
+    }
+
+    func unregisterHotkeys() {
+        if let ref = chosenRef {
+            UnregisterEventHotKey(ref)
+            chosenRef = nil
+            chosen = ""
         }
         if let ref = optionSpaceRef {
             UnregisterEventHotKey(ref)
             optionSpaceRef = nil
         }
-        if let ref = controlSpaceRef {
-            UnregisterEventHotKey(ref)
-            controlSpaceRef = nil
-        }
-        if let ref = escapeRef {
-            UnregisterEventHotKey(ref)
-            escapeRef = nil
-        }
+        holdEscape(false)
         if let monitor = localMonitor {
             NSEvent.removeMonitor(monitor)
             localMonitor = nil
@@ -1573,6 +1582,7 @@ class HUDPanel: NSPanel {
     // MARK: - Ephemeral On-Demand Summon & Dismissal Lifecycle
 
     func summon(animated: Bool = true, completion: (() -> Void)? = nil) {
+        GlobalHotkeyManager.shared.holdEscape(true)
         positionInBottomMiddle(animate: false)
         self.orderFrontRegardless()
 
@@ -1613,17 +1623,55 @@ class HUDPanel: NSPanel {
                 context.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 self.animator().alphaValue = 0.0
             }, completionHandler: { [weak self] in
-                self?.orderOut(nil)
-                self?.alphaValue = 1.0
-                self?.transitionTo(state: .idle, animated: false)
+                guard let self = self else { return }
+                self.alphaValue = 1.0
+                if !self.isWorking {  // a task may have begun during the fade
+                    self.orderOut(nil)
+                    self.transitionTo(state: .idle, animated: false)
+                    GlobalHotkeyManager.shared.holdEscape(false)
+                }
                 completion?()
             })
         } else {
             self.orderOut(nil)
             self.alphaValue = 1.0
             self.transitionTo(state: .idle, animated: false)
+            GlobalHotkeyManager.shared.holdEscape(isWorking)
             completion?()
         }
+    }
+
+    // MARK: - Showing what the agent is doing
+
+    private(set) var isWorking = false
+    private var workTimer: Timer?
+
+    /// Keep the panel up during a task, with the step the agent is on.
+    func showWork(_ text: String) {
+        isWorking = true
+        workTimer?.invalidate()  // if the agent disappears, the panel must not stay for ever
+        workTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: false) { [weak self] _ in self?.endWork(after: 0) }
+        GlobalHotkeyManager.shared.holdEscape(true)
+        if case .listening = currentState { return }
+        if !isVisible { summon(animated: true) }
+        transitionTo(state: .actuating(action: text))
+    }
+
+    func endWork(after seconds: Double) {
+        isWorking = false
+        workTimer?.invalidate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self = self, !self.isWorking else { return }
+            if case .listening = self.currentState { return }
+            self.dismiss(animated: true)
+        }
+    }
+
+    /// Used after something was said: the panel goes away, unless a task is running.
+    func dismissUnlessWorking() {
+        guard isWorking else { return dismiss(animated: true) }
+        SpeechRecognizerManager.shared.stopRecording()
+        transitionTo(state: .actuating(action: "Working"))
     }
 
     // MARK: - Transcript Submission Guard
@@ -1652,6 +1700,9 @@ class HUDPanel: NSPanel {
 
         // 2. Play 0ms audio feedback
         NSSound(named: "Bottle")?.play()
+
+        isWorking = false
+        workTimer?.invalidate()
 
         // 3. Post abort to bridge daemon
         BridgeIPCClient.shared.postAbort(reason: "emergency_kill_switch_esc")
@@ -1752,6 +1803,12 @@ class HUDLocalServer {
                 }
                 return httpResponse(code: 200, body: "{\"status\":\"ok\",\"spoken\":\"\(text)\"}")
             }
+        } else if method == "POST" && path == "/work" {
+            let text = bodyData["text"] as? String, seconds = bodyData["done"] as? Double
+            DispatchQueue.main.async { [weak self] in
+                if let seconds = seconds { self?.panel?.endWork(after: seconds) } else { self?.panel?.showWork(text ?? "Working") }
+            }
+            return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
         } else if method == "POST" && path == "/ask" {
             if let text = bodyData["text"] as? String {
                 DispatchQueue.main.async { [weak self] in self?.onAsk?(text) }
@@ -1986,7 +2043,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if !transcript.isEmpty {
                 self.submitTranscript(text: transcript)
             } else {
-                self.panel.dismiss(animated: true)
+                self.panel.dismissUnlessWorking()
             }
         }
     }
@@ -2008,7 +2065,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Prevent spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllables from submission
         guard SpeechRecognizerManager.shared.isValidDirective(transcript: trimmed) else {
             print("[HUD] Dropping transcript failing sanity gate (peakRMS=\(SpeechRecognizerManager.shared.peakRMS)): '\(trimmed)'")
-            panel.dismiss(animated: true)
+            panel.dismissUnlessWorking()
             return
         }
 
@@ -2025,13 +2082,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     if HUDConfigManager.shared.config.mode != "conversational" {
                         let delay = max(1.5, Double(spoken.count) * 0.065)
                         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                            self?.panel.dismiss(animated: true)
+                            self?.panel.dismissUnlessWorking()
                         }
                     }
                 } else {
                     // When voice submission finishes, display brief action feedback, then smoothly fade out and dismiss (orderOut(nil) over 250ms)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                        self?.panel.dismiss(animated: true)
+                        self?.panel.dismissUnlessWorking()
                     }
                 }
             }
@@ -2439,6 +2496,14 @@ func runSelfTests() -> Int32 {
     assert(panel.isVisible, "FAIL: Panel must be visible after summon")
     panel.dismiss(animated: false)
     assert(!panel.isVisible, "FAIL: Panel must be hidden after dismiss")
+    assert(!GlobalHotkeyManager.shared.holdsEscape, "FAIL: Escape must go back to the other apps")
+    panel.showWork("Opening Notes")
+    assert(panel.isVisible && GlobalHotkeyManager.shared.holdsEscape, "FAIL: a task must show, and Escape must stop it")
+    panel.dismissUnlessWorking()
+    assert(panel.isVisible, "FAIL: the panel must stay up during a task")
+    panel.endWork(after: 0)
+    panel.dismiss(animated: false)
+    assert(!panel.isVisible && !GlobalHotkeyManager.shared.holdsEscape, "FAIL: the panel must go away after a task")
     assert(!speechManager.isRecording, "FAIL: SpeechRecognizerManager must stop recording on dismiss")
     assert(panel.currentState == .idle, "FAIL: Panel must reset to .idle on dismiss")
     assert(!panel.submitTranscript(text: "drop me"), "FAIL: submitTranscript must drop transcripts when dismissed")

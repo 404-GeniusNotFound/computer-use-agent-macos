@@ -329,6 +329,31 @@ def state(seen):
     return seen["url"], v1.screen_text(seen)
 
 
+class Display:
+    """Shows the current step in the voice panel. It sends from its own thread, so that a slow panel never slows a task."""
+
+    def __init__(self, panel):
+        self.panel, self.latest = panel, queue.Queue()
+        threading.Thread(target=self.send, daemon=True).start()
+
+    def __call__(self, **what):
+        self.latest.put(what)
+
+    def send(self):
+        while True:
+            what = self.latest.get()
+            while not self.latest.empty():  # only the newest one matters
+                what = self.latest.get()
+            self.panel("/work", **what)
+
+
+def doing(step):
+    """A step in a few words, for the person to see."""
+    label = step["target"]["label"][:40] if step["target"] else ""
+    return {"open_app": f"Opening {step['app']}", "open_url": f"Opening {urlsplit(step['url']).hostname}", "press": f"Pressing {label or 'a button'}",
+            "type": f"Typing: {step['text'][:40]}", "enter": "Pressing Return", "scroll": "Going back" if step["direction"] == "back" else "Scrolling"}[step["action"]]
+
+
 class Refused(Exception):
     """A tool call that was not carried out. The message goes back to Gemini."""
 
@@ -783,7 +808,9 @@ The tools of the "{SERVER}" server:
 class AgentV2(v1.VoiceAgent):
     """Same questions, same stop button and same Mac tools as version 1. Only who runs the loop has changed."""
 
-    def __init__(self, say, ask, tools=None, brain=None, log=print, settle=0.15):
+    def __init__(self, say, ask, tools=None, brain=None, log=print, settle=0.15, show=lambda **what: None):
+        """show(text=...) shows what the agent is doing, and show(done=seconds) takes it away again. For the rest, see version 1."""
+        self.show = show
         self.task = None
         self.asking_seconds = 0.0  # spent waiting for the person to answer
         self.acted = 0  # steps carried out in the latest task
@@ -856,6 +883,7 @@ class AgentV2(v1.VoiceAgent):
                 return seen
 
     def take(self, step, target):
+        self.show(text=doing(step))
         if step["action"] == "scroll" and self.tools.surface == "web":
             return self.tools.move(step["direction"])
         return super().take(step, target)
@@ -880,6 +908,7 @@ class AgentV2(v1.VoiceAgent):
 
     def _run_and_report(self, task):
         ok = False
+        self.show(text="Thinking")
         try:
             ok, message = self.run(task)
         except Stopped:
@@ -890,6 +919,7 @@ class AgentV2(v1.VoiceAgent):
             self.forget()  # a task that went wrong should not colour the next one
         self.log(f"[agent] {'done' if ok else 'not done'}: {message}")
         self.say(message)
+        self.show(done=max(1.5, len(message) * 0.065))  # long enough to hear it
         try:
             self.brain.start()  # ready for the next task
         except (OSError, RuntimeError):
