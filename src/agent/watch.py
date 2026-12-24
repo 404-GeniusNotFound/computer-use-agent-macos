@@ -46,6 +46,7 @@ class Windows:
 
     def __init__(self, allowed):
         from daemon.client import DEFAULT_SOCKET_PATH, AXDaemonClient
+        self.stuck = {}  # apps that did not answer, and until when they are left alone
         self.allowed = [app for app in allowed if not v1.BLOCKED_APPS.search(app)]
         self.client = AXDaemonClient(socket_path=os.path.join(os.path.dirname(os.path.expanduser(DEFAULT_SOCKET_PATH)), "second-look.sock"))
 
@@ -58,9 +59,12 @@ class Windows:
 
     def read(self, app):
         """What is in the window: [(role, text)], or [] when the app is not open."""
-        if app not in self.allowed or subprocess.run(["pgrep", "-f", f"/{re.escape(app)}\\.app/Contents/MacOS/"], capture_output=True).returncode:
+        if app not in self.allowed or time.time() < self.stuck.get(app, 0) or subprocess.run(["pgrep", "-f", f"/{re.escape(app)}\\.app/Contents/MacOS/"], capture_output=True).returncode:
             return []
+        began = time.time()
         seen = self.client.inspect_som(app_name=app, max_depth=40, max_elements=900)
+        if time.time() - began > 3:  # one app that hangs must not hold up the warning about another
+            self.stuck[app] = time.time() + 60
         found = []
         for mark in seen.get("marks") or []:
             if "Secure" in mark.get("subrole", "") + mark["role"]:
@@ -184,6 +188,8 @@ def main():
     windows = Windows(apps)
     print(f"Second look reads {', '.join(windows.allowed)} and nothing else. " + (
         "A sentence it can't judge goes to Gemini, with the lines that may contradict it." if judge else "Nothing leaves this Mac.") + " Control+C ends it.")
+    for app in windows.allowed:
+        windows.read(app)  # some apps, such as Safari, only make a page readable after someone has asked for it
     watcher = Watcher(windows, card, judge)
     try:
         while True:

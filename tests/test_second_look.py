@@ -105,3 +105,23 @@ def test_an_attachment_that_is_there():
     draft = "Hi, I've attached the signed contract."
     assert [c.kind for c in second_look.compare(draft, {}, TODAY)] == ["attachment"]
     assert second_look.compare(draft, {}, TODAY, around="contract.pdf 212 KB") == []
+
+
+def test_an_app_that_hangs_is_left_alone_for_a_while(monkeypatch):
+    windows, clock = watch.Windows([MAIL, "Preview"]), [1000.0]
+    asked = []
+
+    def inspect(app_name, **_):
+        asked.append(app_name)
+        clock[0] += 9 if app_name == "Preview" else 0.1
+        return {"marks": [{"role": "AXStaticText", "title": "Hi", "value": ""}, {"role": "AXTextField", "subrole": "AXSecureTextField", "title": "", "value": "hunter2"}]}
+    windows.client.inspect_som = inspect
+    monkeypatch.setattr(watch.time, "time", lambda: clock[0])
+    monkeypatch.setattr(watch.subprocess, "run", lambda *a, **k: type("Done", (), {"returncode": 0})())
+    assert windows.read(MAIL) == [("AXStaticText", "Hi")]  # and never the password
+    for _ in range(3):
+        windows.read("Preview")
+    assert asked == [MAIL, "Preview"]
+    clock[0] += 61
+    windows.read("Preview")
+    assert asked[-1] == "Preview" and len(asked) == 3
