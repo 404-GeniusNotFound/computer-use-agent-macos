@@ -65,6 +65,7 @@ class Fact:
     context: str = ""  # the sentence or line that it is in
     about: dict = field(default_factory=dict)  # the words that say what it is about, and how close they are
     clause: set = field(default_factory=set)  # those in the same part of the sentence
+    part: str = ""  # that part of the sentence
 
 
 @dataclass
@@ -138,7 +139,7 @@ def agree(kind, mine, theirs):
 
 def about(text):
     """The words that say what a text is about."""
-    words = re.findall(r"[^\W\d_][\w'’-]{2,}", text)
+    words = re.findall(r"[^\W\d_][\w'’]{2,}", text)
     skip = EMPTY | set(DAYS) | set(MONTHS) | {m[:3] for m in MONTHS} | set(NUMBERS) | {"noon", "midnight", "half", "past"}
     return {re.sub(r"(?:ing|es|s|ed)$", "", w.lower()) if len(w) > 4 else w.lower() for w in words if w.lower().replace("’", "'") not in skip}
 
@@ -157,7 +158,9 @@ def facts(text, today, clauses=CLAUSE):
                     start = max((cut.end() for cut in clauses.finditer(text, 0, match.start())), default=0)
                     end = next((cut.start() for cut in clauses.finditer(text, match.end())), len(text))
                     part = about(text[start:end]) or about(text[:end])  # "Total due: $5" says what it is before the colon
-                    found.append(Fact(kind, match[0].strip(), values, text.strip(), clause=part))
+                    if kind == "count":
+                        part = part - about(match["noun"])  # that both count members says nothing about which members
+                    found.append(Fact(kind, match[0].strip(), values, text.strip(), clause=part, part=text[start:end]))
     return found
 
 
@@ -181,8 +184,8 @@ def of_window(text, today):
             found.append(day)
             continue
         for fact in here:
-            if number and not topics[number]:  # "Date: 5 May" is about whatever the window is about
-                fact.about = dict.fromkeys(title, 1.0)
+            if number and not topics[number]:  # "Date: 5 May" is about what the window and the line above are about
+                fact.about = dict.fromkeys(title | topics[number - 1], 1.0)
                 found.append(fact)
                 continue
             fact.about = {**{w: 0.5 for near in (number - 1, number + 1) if 0 <= near < len(lines) for w in topics[near]}, **{w: 1.0 for w in topics[number]}}
@@ -215,7 +218,7 @@ def compare(draft, windows, today=None, around=""):
             rated = []
             for window, fact in others:
                 if fact.kind == kind and (same := [agree(kind, f.values, fact.values) for f in own]) and any(s is not None for s in same):
-                    link = sum(fact.about.get(word, 0) for word in topic)
+                    link = sum(fact.about.get(word, 0) for word in topic - (about(fact.said) if kind == "count" else set())) + (kind == "count")
                     rated.append((link, any(same), window, fact))
             if not rated:
                 continue
@@ -225,11 +228,12 @@ def compare(draft, windows, today=None, around=""):
             clause = set().union(*(fact.clause for fact in own))
             # Best is the line that is about nothing but what the draft talks about, such as "Departs 06:45" for "the flight departs at 7:45".
             exact = lambda fact: bool(fact.clause) and fact.clause <= clause
-            link, _, window, other = max(rated, key=lambda r: (r[0] >= 1 and exact(r[3]), r[0]))
+            link, _, window, other = max(rated, key=lambda r: (r[0] >= 1 and exact(r[3]), r[0], len(clause & r[3].clause)))
             agrees_elsewhere = any(same for link, same, *_ in rated if link >= 1)
+            part = " ".join(fact.part for fact in own)
             close = len(clause & set(other.about)) >= 2 or exact(other) and len(topic & words[window]) >= 2
-            excused = (PAST.search(sentence) or kind in ("amount", "count") and SUMS.search(sentence) and not SUMS.search(other.context)
-                       or kind in ("day", "time") and OWN_PLANS.search(sentence) and not exact(other) or kind == "day" and DEADLINE.search(other.context) and not DEADLINE.search(sentence)
+            excused = (PAST.search(part) or kind in ("amount", "count") and SUMS.search(part) and not SUMS.search(other.context)
+                       or kind in ("day", "time") and OWN_PLANS.search(part) or kind == "day" and DEADLINE.search(other.context) and not DEADLINE.search(sentence)
                        or kind == "time" and ZONE.search(other.context))
             if not any(c.yours == sentence and c.theirs == other.context for c in found):
                 found.append(Conflict(kind, sentence, other.context, window, own[0].said, other.said, sure=bool(link >= 1 and close and not excused and not agrees_elsewhere)))
