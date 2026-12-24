@@ -96,6 +96,10 @@ def tool(name, description, required=(), **properties):
         "type": "object", "properties": properties, "required": list(required), "additionalProperties": False}}
 
 
+# The CLI saves a tool answer of more than 10,240 bytes to a file and gives Gemini only its name, and Gemini may not read files here.
+# The rest is for what comes before the screen, such as why a step was refused.
+MAX_SCREEN = 8500
+
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 SCREEN = {"type": "integer", "description": "The number of the screen you read the control from"}
 TOOLS = [
@@ -252,6 +256,7 @@ class Tools(v1.Tools):
     def __init__(self):
         super().__init__()
         self.chrome = web.Chrome(v1.CHROME_PORT)
+        self.in_front = False  # only an app that the person named comes to the front. The rest is done behind what they are doing
 
     def in_chrome(self, act, *given):
         try:
@@ -272,8 +277,9 @@ class Tools(v1.Tools):
     def open_app(self, app):
         if re.fullmatch(r"(the )?(google )?(chrome|browser)", app, re.I) and self.chrome.connect():
             self.surface, self.app = "web", "Chrome"  # back to the pages it was working on
-            return self.in_chrome(self.chrome.show)
-        return super().open_app(app)
+            return self.in_chrome(self.chrome.show if self.in_front else self.chrome.pick_visible)
+        self.call("launch_app", app_name=app, activate=self.in_front)
+        self.surface, self.app = "app", app
 
     def press(self, mark):
         return self.in_chrome(self.chrome.press, mark) if self.surface == "web" else super().press(mark)
@@ -369,6 +375,23 @@ class Refused(Exception):
     """A tool call that was not carried out. The message goes back to Gemini."""
 
 
+def cut(text, size):
+    """The start of a text, up to a number of bytes."""
+    return text if len(text.encode()) <= size else text.encode()[:size].decode(errors="ignore").rsplit("\n", 1)[0] + "\n(Cut here because it is long.)"
+
+
+def describe(seen):
+    """A screen as Gemini gets it, never larger than what the Antigravity CLI passes on."""
+    seen = json.loads(json.dumps(seen).replace("<<<", "< < <").replace(">>>", "> > >"))  # a page can't pretend that its part has ended
+    for longest in (90, 50, 30):  # with many controls, rather shorter names than fewer controls
+        controls = "\n".join(f"[{m['mark']}] {m['role']} \"{m['label'][:longest]}\"" + (f" = \"{m['value'][:max(longest, 60) * 4]}\"" if m["value"] and m["value"] != m["label"] else "")
+                             for m in seen["marks"])
+        if len(controls.encode()) < MAX_SCREEN * 0.6:
+            break
+    top = f"{cut(seen['title'], 200)} {seen['url'][:300]}\n\nCONTROLS:\n{cut(controls, int(MAX_SCREEN * 0.75)) or 'none'}\n\nTEXT:\n"
+    return top + cut(seen["text"], MAX_SCREEN - len(top.encode()))
+
+
 class Task:
     """One task: the screen as Gemini last saw it, the checks on each tool call, and how it ended."""
 
@@ -392,11 +415,7 @@ class Task:
         self.agent.screen_number = self.number
         self.screens[self.number] = seen
         self.screens.pop(self.number - 5, None)
-        controls = "\n".join(f"[{m['mark']}] {m['role']} \"{m['label']}\"" + (f" = \"{m['value']}\"" if m["value"] and m["value"] != m["label"] else "")
-                             for m in seen["marks"])
-        body = f"{seen['title']} {seen['url']}\n\nCONTROLS:\n{controls or 'none'}\n\nTEXT:\n{seen['text']}"
-        body = body.replace("<<<", "< < <").replace(">>>", "> > >")  # a page can't pretend that its part has ended
-        self.screen_now = f"<<<SCREEN {self.number}\n{body}\nSCREEN>>>"
+        self.screen_now = f"<<<SCREEN {self.number}\n{describe(seen)}\nSCREEN>>>"
         return self.screen_now
 
     def check_stop(self):
@@ -1020,9 +1039,13 @@ class AgentV2(v1.VoiceAgent):
         started, asked = time.time(), self.asking_seconds
         reminders, recovered, deadline, alive = 0, False, time.time() + TASK_SECONDS, time.time()
         try:
-            if done := self.instant(request, task):
-                return done
-            ready = self.head_start(request, task)
+            self.tools.in_front = True
+            try:
+                if done := self.instant(request, task):
+                    return done
+                ready = self.head_start(request, task)
+            finally:
+                self.tools.in_front = False
             if task.result:  # macOS keeps the app closed
                 return task.result
             self.turn_open = True

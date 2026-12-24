@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_v2 as v2  # noqa: E402
@@ -628,3 +630,12 @@ class TestWithStandInCli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize("letter", ["a", "\u0915", "<<<"])
+def test_a_huge_screen_still_fits_in_what_the_cli_passes_on(letter):
+    marks = [{"mark": n, "role": "button", "label": f"{n} " + letter * 88, "value": letter * 200} for n in range(1, 151)]
+    text = v2.describe({"title": letter * 900, "url": "https://example.com/" + "x" * 3000, "text": (letter * 50 + "\n") * 900, "marks": marks})
+    assert len(text.encode()) <= v2.MAX_SCREEN + 100 and "[1] button" in text and "TEXT:" in text
+    usual = v2.describe({"title": "T", "url": "", "text": "words", "marks": [{"mark": n, "role": "button", "label": f"Item number {n}", "value": ""} for n in range(1, 151)]})
+    assert "[150]" in usual and "words" in usual

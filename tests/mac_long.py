@@ -31,6 +31,13 @@ class Site(BaseHTTPRequestHandler):
         pass
 
 
+def front():
+    """The name of the app in front."""
+    app = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
+    said = subprocess.run(["lsappinfo", "info", "-only", "name", app], capture_output=True, text=True).stdout
+    return said.split('"')[-2] if said.count('"') > 1 else said.strip()
+
+
 class NoBrain:
     def start(self):
         pass
@@ -41,7 +48,7 @@ class NoBrain:
 def main():
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
-    questions = []
+    questions, in_front = [], []
 
     def ask(question):
         questions.append(question)
@@ -58,6 +65,7 @@ def main():
         print(f"{'ok ' if good else 'BAD'} {time.time() - started:5.2f} s  {name} {given}", flush=True)
         if not good:
             sys.exit(text[:3000])
+        in_front.append(front())
 
     def number(*names, role=""):
         found = next((m["mark"] for m in task.seen["marks"] if agent_v2.v1.plain(m["label"]) in names and role in m["role"].lower()), None)
@@ -78,6 +86,9 @@ def main():
         step("press", "Thank you Asha, total 84", screen=task.number, marks=[number("place order")])
         step("finish", "ended", say="Ordered.", evidence="Thank you Asha")
         print(f"The whole task took {time.time() - began:.1f} s without Gemini. Asked: {questions}")
+        print(f"In front after each step: {in_front}")
+        if {"Calculator", "TextEdit"} & set(in_front):
+            sys.exit("An app came to the front, which would disturb someone using the Mac.")
         sys.exit(0 if len(questions) == 1 else "It should have asked once, before placing the order.")
     finally:
         agent.close()

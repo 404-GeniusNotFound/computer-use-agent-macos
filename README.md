@@ -84,7 +84,7 @@ More detail is in [ARCHITECTURE.md](ARCHITECTURE.md) and `docs/`.
 
 ## Try it
 
-You need a Mac with Python 3. Grant your terminal or editor **Accessibility** and **Screen Recording** permission in System Settings, because the agent cannot see or control anything without them. From macOS 27.3, the first one is called **System & App Protection Override**, and [the version 2 guide](docs/V2.md#try-it-on-your-mac) says what to choose there.
+You need a Mac with Python 3.10 or later (`./bin/start` brings its own). Grant your terminal or editor **Accessibility** and **Screen Recording** permission in System Settings, because the agent cannot see or control anything without them. From macOS 27.3, the first one is called **System & App Protection Override**, and [the version 2 guide](docs/V2.md#try-it-on-your-mac) says what to choose there.
 
 Add the server to an MCP client:
 

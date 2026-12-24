@@ -294,7 +294,9 @@ class SemanticAppLauncher:
 
         # Dispatch launch via LaunchServices (open -a or open -b)
         is_bundle = clean_name.startswith('com.') or clean_name.startswith('org.')
-        cmd = ['open', '-b', clean_name] if is_bundle else ['open', '-a', clean_name]
+        cmd = ['open', '-b' if is_bundle else '-a', clean_name]
+        if not activate:
+            cmd.insert(1, '-g')  # stay behind the app that is in use
         
         try:
             subprocess.Popen(
