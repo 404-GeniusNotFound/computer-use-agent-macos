@@ -2,9 +2,10 @@ import Foundation
 
 /// Turns what the speech model heard into what should be typed.
 public enum Tidy {
-    public static func text(_ heard: String, words: [Word] = [], removeFillers: Bool = true) -> String {
+    /// `exact` leaves out the English rules. `numbers` writes "forty five percent" as "45%".
+    public static func text(_ heard: String, words: [Word] = [], exact: Bool = false, numbers: (String) -> String = { $0 }) -> String {
         var text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
-        if removeFillers { text = withoutFillers(text) }
+        if !exact { text = withCorrections(numbers(withoutFillers(text))) }
         text = withLineBreaks(text)
         text = Word.apply(words, to: text)
         return text.contains { $0.isLetter || $0.isNumber || $0.isSymbol } ? text : ""
@@ -22,6 +23,35 @@ public enum Tidy {
             text = next
         }
         return replace(#",?\s+"# + filler + ",?", in: text) { _ in "" }
+    }
+
+    // What can be corrected: a time or number, a day, or a month. Only the same kind can replace it.
+    private static let kinds = [
+        #"[$€£₹]?\d+(?:[.,:]\d+)*(?:\s?(?:%|[AaPp]\.?[Mm]\b\.?))?"#,
+        "(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|[Tt]oday|[Tt]omorrow",
+        "January|February|March|April|May|June|July|August|September|October|November|December",
+        "[Oo]ne|[Tt]wo|[Tt]hree|[Ff]our|[Ff]ive|[Ss]ix|[Ss]even|[Ee]ight|[Nn]ine|[Tt]en",
+    ]
+    private static let start = #"(?<![\p{L}\p{N}.,:$€£₹])"#, end = #"(?![\p{L}\p{N}]|[.,:]\d)"#
+    // "No" and "wait" need a comma on each side, so "option one, no two are alike" and "gate 3, wait 5 minutes" stay.
+    // After a full stop, it takes a clearer sign, such as "wait, no".
+    private static let clear = #"(?:[Ss]orry|I mean|[Mm]ake that|[Nn]o,?\s+(?:wait|sorry|I mean|make that)|[Ww]ait,?\s+(?:no|sorry|I mean|make that))\b"#
+    private static let afterStop = #"(?:I mean|[Mm]ake that|[Nn]o,?\s+(?:wait|sorry|make that)|(?:[Ww]ait|[Ss]orry),?\s+no)\b"#
+    private static let change = "(?:,?\\s+" + clear + "[,.…]*|[.…]+\\s+" + afterStop + #"[,.…]*|,\s+(?:no|wait|actually,? no)[,.…]+)\s+"#
+
+    /// "Monday at 6, wait, no, 9:30" becomes "Monday at 9:30", and "scratch that" removes the sentence before it.
+    private static func withCorrections(_ text: String) -> String {
+        var text = text
+        for kind in kinds {
+            let pattern = start + "(?:" + kind + ")" + change + "((?:at|on|in|to|for)\\s+)?(" + kind + ")" + end
+            while true {  // for "6, no, 7, no, 8"
+                let next = replace(pattern, in: text) { $0[2] }
+                if next == text { break }
+                text = next
+            }
+        }
+        return replace(#"(\s*)(?:[^.!?…\n]|\.(?=\d))+(?:[.!?…]+\s*|,\s*)(?:[Nn]o,?\s+)?[Ss]cratch that(?:[.!?…]+\s*|,\s*|$)(\p{L}?)"#, in: text) { $0[1] + $0[2].uppercased() }
+            .trimmingCharacters(in: .whitespaces)
     }
 
     /// "New line" and "new paragraph" are commands only when said on their own, so "a new line of shoes" stays as it is.

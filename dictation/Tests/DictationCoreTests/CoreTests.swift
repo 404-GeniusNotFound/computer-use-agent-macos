@@ -13,7 +13,40 @@ final class TidyTests: XCTestCase {
         for text in ["Uh-huh, that works.", "Bring an umbrella.", "She studied at UM in 2020.", "The drum is loud.", "We sell a new line of shoes.", "5 + 5"] {
             XCTAssertEqual(Tidy.text(text), text)
         }
-        XCTAssertEqual(Tidy.text("Um café, por favor.", removeFillers: false), "Um café, por favor.")
+        XCTAssertEqual(Tidy.text("Um café, por favor.", exact: true), "Um café, por favor.")
+    }
+
+    func testCorrections() {
+        for (said, typed) in [
+            ("Let's meet Monday at 6, wait, no, 9:30.", "Let's meet Monday at 9:30."),
+            ("Come at 6. Wait, no, 7 works.", "Come at 7 works."),
+            ("Send it on Tuesday, no, Wednesday.", "Send it on Wednesday."),
+            ("Send it on Tuesday, sorry, on Wednesday.", "Send it on Wednesday."),
+            ("Book it for March, I mean April.", "Book it for April."),
+            ("It costs $40, no, $45, no, wait, $50 in total.", "It costs $50 in total."),
+            ("It is 5, no, wait, 6.", "It is 6."),
+            ("It cost 3.50 in total. Scratch that. Never mind.", "Never mind."),
+            ("Bring two, no, three chairs.", "Bring three chairs."),
+            ("Hello there. Buy some milk. Scratch that. Buy eggs.", "Hello there. Buy eggs."),
+            ("Buy some milk, scratch that, buy eggs.", "Buy eggs."),
+        ] { XCTAssertEqual(Tidy.text(said), typed) }
+    }
+
+    func testWhatIsNotACorrection() {
+        for text in [
+            "The answer is 5. No, 6 people came.",
+            "There are no 6 left, no.",
+            "On Monday, no one came, and 3 left.",
+            "I waited until 6, sorry about that, and left at 7.",
+            "Page 5, line 6.",
+            "In option one, no two are alike.",
+            "Walk to gate 3, wait 5 minutes.",
+            "They came at 5. Sorry, 3 trains were late.",
+            "I may wait, no problem.",
+            "It is 1,000 or 2,000.",
+            "Don't scratch that surface.",
+        ] { XCTAssertEqual(Tidy.text(text), text) }
+        XCTAssertEqual(Tidy.text("Um, at 6, no, 7.", exact: true), "Um, at 6, no, 7.")
     }
 
     func testLineBreaks() {

@@ -28,6 +28,9 @@ jobs:
       - name: English accents
         if: always()
         run: python3 tests/accents.py
+      - name: Numbers, corrections and line breaks
+        if: always()
+        run: python3 tests/tidy.py
       - name: The real microphone path, through a virtual cable
         if: always()
         timeout-minutes: 10

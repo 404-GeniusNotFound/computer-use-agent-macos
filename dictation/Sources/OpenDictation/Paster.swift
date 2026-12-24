@@ -9,6 +9,7 @@ import Carbon
 final class Paster {
     enum Outcome { case pasted, notAllowed, notTaken, passwordField }
 
+    private(set) var arrivedAt = 0.0  // system uptime when the other app took the last text
     static let patience = 1.5  // seconds for the other app to take the text
     private let board = NSPasteboard.general
 
@@ -35,6 +36,7 @@ final class Paster {
         let limit = Date().addingTimeInterval(Paster.patience)
         while !promise.taken, Date() < limit { await wait(0.02) }
         guard promise.taken else { restore(before, ours); return .notTaken }
+        arrivedAt = ProcessInfo.processInfo.systemUptime
         await wait(takenEarly ? 1 : 0.3)  // some apps read the clipboard more than once
         restore(before, ours)
         return .pasted

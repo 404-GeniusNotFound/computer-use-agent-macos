@@ -5,6 +5,8 @@ protocol SoundSource: AnyObject {
     /// `level` is 0 to 1 and arrives on any thread. `lost` means that the sound stopped by itself, such as an unplugged headset.
     func start(level: @escaping (Float) -> Void, lost: @escaping () -> Void) throws
     func stop() -> [Float]
+    /// Everything since start, while it goes on.
+    func soFar() -> [Float]
 }
 
 struct NoMicrophone: Error {}
@@ -49,6 +51,8 @@ final class Recording {
         return min(1, (energy / Float(count)).squareRoot() * 8)
     }
 
+    func copy() -> [Float] { lock.lock(); defer { lock.unlock() }; return samples }
+
     func take() -> [Float] {
         lock.lock(); defer { lock.unlock() }
         defer { samples = []; converter = nil }
@@ -79,6 +83,8 @@ final class Microphone: SoundSource {
         self.engine = engine
     }
 
+    func soFar() -> [Float] { recording.copy() }
+
     func stop() -> [Float] {
         if let watcher { NotificationCenter.default.removeObserver(watcher) }
         watcher = nil
@@ -96,7 +102,8 @@ final class SoundFile: SoundSource {
 
     func start(level: @escaping (Float) -> Void, lost: @escaping () -> Void) throws { level(0.6) }
 
-    func stop() -> [Float] { (try? SoundFile.read(url)) ?? [] }
+    func stop() -> [Float] { soFar() }
+    func soFar() -> [Float] { (try? SoundFile.read(url)) ?? [] }
 
     static func read(_ url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)

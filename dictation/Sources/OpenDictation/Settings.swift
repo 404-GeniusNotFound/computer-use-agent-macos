@@ -8,9 +8,10 @@ enum Settings {
         get { HotKey.choices.first { $0.id == store.string(forKey: "shortcut") } ?? HotKey.choices[0] }
         set { store.set(newValue.id, forKey: "shortcut") }
     }
-    static var removeFillers: Bool {
-        get { store.object(forKey: "removeFillers") as? Bool ?? true }
-        set { store.set(newValue, forKey: "removeFillers") }
+    /// Type exactly what was said: no fillers removed, no corrections made, no numbers rewritten.
+    static var exact: Bool {
+        get { store.bool(forKey: "exact") }
+        set { store.set(newValue, forKey: "exact") }
     }
     static var spaceAfter: Bool {
         get { store.object(forKey: "spaceAfter") as? Bool ?? true }

@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import DictationCore
+import FluidAudio
 import NaturalLanguage
 import ServiceManagement
 
@@ -11,6 +12,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let longest = 600.0  // seconds in one dictation
     private static let silentStart = 3.0  // seconds to wait for the first sound from the microphone
     private static let tail = 0.2  // seconds kept after the key is let go, for the end of the last word
+    private static let pause = 0.25  // seconds of quiet before reading ahead
+    private static let longestDraft = 60  // seconds: reading a longer recording again at every pause would waste power
     private static let quietest: Float = 0.02  // below this level nobody spoke
 
     private let ears = Ears(), paster = Paster(), bubble = Bubble()
@@ -28,6 +31,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var loudest: Float = 0
     private var work: Task<Void, Never>?
     private var last = ""  // in memory only
+    private var draft: Task<String, Error>?  // read during a pause, and still complete
+    private var quietSince: Double?
     private var unwritten: [Float] = []  // the last recording, until its text has been delivered. In memory only
 
     override init() {
@@ -120,6 +125,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loudest = 0
         pressedAt = now
         hearing = false
+        draft = nil
+        quietSince = nil
         recordingNumber += 1
         let number = recordingNumber
         do {
@@ -132,6 +139,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.bubble.show(.listening(hint: self.shortcut.isHandsFree ? self.handsFreeHint : "Listening"))
                     }
                     self.loudest = max(self.loudest, value)
+                    self.readAhead(value)
                     self.bubble.level(value)
                 }
             }, lost: { [weak self] in
@@ -156,6 +164,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + App.longest) { [weak self] in
             if let self, self.recording, self.recordingNumber == number { self.finish() }
         }
+    }
+
+    /// People usually pause before they let go. Reading then means that the text is ready when they do.
+    private func readAhead(_ level: Float) {
+        guard loudest >= App.quietest else { return }
+        if level > max(App.quietest, loudest * 0.06) {
+            draft = nil  // more was said, so what was read is no longer complete
+            quietSince = nil
+            return
+        }
+        let since = quietSince ?? now
+        quietSince = since
+        guard draft == nil, now - since >= App.pause else { return }
+        let samples = sound.soFar()
+        guard samples.count < App.longestDraft * Int(Recording.rate) else { return }
+        let ears = ears
+        draft = Task { try await ears.read(samples) }
     }
 
     private func stopRecording() -> [Float] {
@@ -185,7 +210,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let app = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let released = now
         bubble.show(.writing)
-        DispatchQueue.main.asyncAfter(deadline: .now() + App.tail) { [weak self] in
+        let draft = draft
+        DispatchQueue.main.asyncAfter(deadline: .now() + (draft == nil ? App.tail : 0)) { [weak self] in
             guard let self else { return }
             self.ending = false
             let samples = self.sound.stop()
@@ -195,16 +221,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.log("nothing heard")
                 return
             }
-            self.enqueue(samples, into: app, released: released)
+            self.enqueue(samples, draft: draft, into: app, released: released)
         }
     }
 
     /// One at a time, in the order spoken.
-    private func enqueue(_ samples: [Float], into app: pid_t?, released: Double) {
+    private func enqueue(_ samples: [Float], draft: Task<String, Error>? = nil, into app: pid_t?, released: Double) {
         let before = work
         work = Task {
             await before?.value
-            await write(samples, into: app, released: released)
+            await write(samples, draft: draft, into: app, released: released)
         }
     }
 
@@ -216,16 +242,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Writing
 
-    private func write(_ samples: [Float], into app: pid_t?, released: Double) async {
-        let started = now
+    private func write(_ samples: [Float], draft: Task<String, Error>?, into app: pid_t?, released: Double) async {
         let heard: String
-        do { heard = try await ears.read(samples) } catch {
+        do {
+            if let early = try? await draft?.value { heard = early } else { heard = try await ears.read(samples) }
+        } catch {
             log("reading failed: \(error)")
             say("That could not be read, but the recording is kept. Choose Write Last Recording in the menu.")
             return
         }
-        let text = Tidy.text(heard, words: Settings.words, removeFillers: Settings.removeFillers && App.isEnglish(heard))
-        log(String(format: "read %.1f s of sound in %.2f s", Double(samples.count) / Recording.rate, now - started))
+        let text = App.tidy(heard)
+        log(String(format: "read %.1f s of sound, text ready %.2f s after letting go%@", Double(samples.count) / Recording.rate, now - released, draft == nil ? "" : ", read ahead"))
         guard !text.isEmpty else { return say("I didn't catch any words.") }
         last = text
         if unwritten == samples { unwritten = [] }  // from here the text itself is safe, in the menu
@@ -238,7 +265,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         log("\(outcome)")
         switch outcome {
         case .pasted:
-            log(String(format: "typed %.2f s after letting go", now - released))
+            log(String(format: "typed %.2f s after letting go", paster.arrivedAt - released))
             if !recording { bubble.hide() }
         case .passwordField:
             say("A password field or a secure app is active, so nothing was typed. Copy it from the menu.")
@@ -253,7 +280,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !recording { bubble.show(.message(message), for: 6) }
     }
 
-    /// "Um" is a real word in German and Portuguese, so fillers are removed from English only.
+    static func tidy(_ heard: String) -> String {
+        Tidy.text(heard, words: Settings.words, exact: Settings.exact || !isEnglish(heard)) {
+            TextNormalizer.shared.normalizeSentence($0, smallNumbersAsWords: true)
+        }
+    }
+
+    /// The rules are for English. "Um", for example, is a real word in German and Portuguese.
     private static func isEnglish(_ text: String) -> Bool {
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(text)
@@ -290,7 +323,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let parent = NSMenuItem(title: "Shortcut", action: nil, keyEquivalent: "")
         parent.submenu = shortcuts
         menu.addItem(parent)
-        add("Remove “Um” and “Uh”", #selector(toggleFillers), to: menu).state = Settings.removeFillers ? .on : .off
+        add("Type Exactly What I Say", #selector(toggleExact), to: menu).state = Settings.exact ? .on : .off
         add("Add a Space After Each Dictation", #selector(toggleSpace), to: menu).state = Settings.spaceAfter ? .on : .off
         add("Open at Login", #selector(toggleLogin), to: menu).state = SMAppService.mainApp.status == .enabled ? .on : .off
         add("Allow Pasting…", #selector(allowPasting), to: menu)
@@ -308,7 +341,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func tryAgain() { loadModel() }
     @objc private func copyLast() { paster.copy(last) }
-    @objc private func toggleFillers() { Settings.removeFillers.toggle() }
+    @objc private func toggleExact() { Settings.exact.toggle() }
     @objc private func toggleSpace() { Settings.spaceAfter.toggle() }
     @objc private func allowPasting() { askToPaste() }
 
