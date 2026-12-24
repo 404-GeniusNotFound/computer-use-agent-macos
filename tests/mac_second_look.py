@@ -3,6 +3,7 @@
 
     python3 tests/mac_second_look.py
 """
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,15 +35,14 @@ def small_pdf(lines):
 
 
 def main():
-    folder = Path(tempfile.mkdtemp())
-    pdf, page, draft = folder / "invoice.pdf", folder / "invoice.html", folder / "draft.txt"
+    folder = Path(tempfile.mkdtemp(dir=ROOT))  # not in the system's temporary folder, which macOS may ask about
+    pdf, page = folder / "invoice.pdf", folder / "invoice.html"
     page.write_text("<!doctype html><title>Invoice</title>" + "".join(f"<p>{line}</p>" for line in INVOICE.splitlines()))
-    draft.write_text("Hello,")
     pdf.write_bytes(small_pdf(INVOICE.splitlines()))
     found = {}
     for app, file in (("Preview", pdf), ("Safari", page)):
         subprocess.run(["open", "-a", app, str(file)], check=False)
-    subprocess.run(["open", "-a", "TextEdit", str(draft)], check=True)
+    subprocess.run(["open", "-a", "TextEdit"], check=True)
     time.sleep(8)
     windows = watch.Windows(["TextEdit", "Preview", "Safari"])
     # The runner has nobody at the keyboard, so the front app is given and the draft is typed through the same tools as the agent's.
@@ -53,14 +53,20 @@ def main():
                 began = time.time()
                 seen = windows.read(app)
                 print(f"{app}: {len(seen)} texts in {time.time() - began:.2f} s, total found: {any('1,274.40' in t for _, t in seen)}")
-                if any("1,274.40" in t or "Hello," in t for _, t in seen):
+                if any("1,274.40" in text or role == "AXTextArea" for role, text in seen):
                     break
                 time.sleep(2)
             print("   ", [(role, t[:60]) for role, t in seen][:25], flush=True)
+        marks = windows.client.inspect_som(app_name="TextEdit", max_depth=40, max_elements=900)["marks"]
+        if new := next((m["mark_id"] for m in marks if m["title"] == "New Document"), None):
+            windows.client.press(new)
+            time.sleep(2)
+            marks = windows.client.inspect_som(app_name="TextEdit", max_depth=40, max_elements=900)["marks"]
+        page = next((m["mark_id"] for m in marks if m["role"] == "AXTextArea"), None) or sys.exit(f"TextEdit has no page: {marks}")
+        windows.client.set_value(page, "Hello,")
         watcher = watch.Watcher(windows, lambda conflict: found.setdefault(conflict.window, conflict))
         watcher.look()
         marks = windows.client.inspect_som(app_name="TextEdit", max_depth=40, max_elements=900)["marks"]
-        print("TextEdit's controls:", [(m["role"], m["title"][:30]) for m in marks][:30], flush=True)
         windows.client.set_value(next(m["mark_id"] for m in marks if m["role"] == "AXTextArea"), DRAFT)
         deadline = time.time() + 15
         typed = time.time()
@@ -70,6 +76,7 @@ def main():
         print(f"Warned after {time.time() - typed:.1f} s: {found}")
     finally:
         windows.close()
+        shutil.rmtree(folder)
     sys.exit(0 if any("1,274.40" in c.theirs for c in found.values()) else "No warning.")
 
 
