@@ -147,6 +147,8 @@ def main():
     works, calculator, compiler = check()
     if only_check:
         return 0 if works else 1
+    if works and "--tasks" in sys.argv:
+        return subprocess.run([sys.executable, str(ROOT / "tests/real_tasks.py")]).returncode
     if not works:
         print("\nFix what is marked ✗ above, then run ./bin/start again.")
         return 1

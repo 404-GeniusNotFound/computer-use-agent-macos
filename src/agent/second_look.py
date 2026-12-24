@@ -29,7 +29,7 @@ FACTS = {
     "amount": [re.compile(rf"(?P<unit>{UNITS})\.?\s?(?P<n>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?", re.I),
                re.compile(rf"\b(?P<n>\d[\d,]*(?:\.\d+)?)(?P<k>k)?\s?(?P<unit>{UNITS})(?!\w)", re.I)],
     "code": [re.compile(r"\b(?P<letters>[A-Z]{2,3})[ -]?(?P<digits>\d{3,5})\b")],
-    "count": [re.compile(r"\b(?P<n>\d{1,5}|" + "|".join(list(NUMBERS)[2:]) + r") (?P<noun>[a-z]{4,})\b", re.I)],
+    "count": [re.compile(r"(?<![\d,.])\b(?P<n>\d{1,3}(?:,\d{3})+|\d{1,6}|" + "|".join(list(NUMBERS)[2:]) + r") (?P<noun>[a-z]{4,})\b", re.I)],
 }
 NOT_COUNTED = {"minutes", "minute", "hours", "hour", "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "more", "other", "times",
                "rupees", "dollars", "euros", "pounds", "percent", "kilometres", "miles"}
@@ -115,7 +115,7 @@ def meaning(kind, found, today):
     noun = given["noun"]
     if noun in NOT_COUNTED or noun in DAYS or noun in EMPTY:
         return []
-    return [(noun.rstrip("s"), NUMBERS[given["n"]] if given["n"] in NUMBERS else int(given["n"]))]
+    return [(noun.rstrip("s"), NUMBERS[given["n"]] if given["n"] in NUMBERS else int(given["n"].replace(",", "")))]
 
 
 def agree(kind, mine, theirs):

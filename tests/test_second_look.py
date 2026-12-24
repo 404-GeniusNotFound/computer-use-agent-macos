@@ -6,6 +6,10 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src/agent"), str(Path(__file__).resolve().parent / "second_look")]
 import cases  # noqa: E402
+import closing_cases  # noqa: E402
+import final_cases  # noqa: E402
+import fresh_cases  # noqa: E402
+import last_cases  # noqa: E402
 import second_look  # noqa: E402
 import watch  # noqa: E402
 from score import score  # noqa: E402
@@ -14,9 +18,15 @@ TODAY = datetime.date(2026, 12, 24)
 MAIL, CALENDAR = "Mail", "Calendar"
 
 
-def test_the_forty_drafts():
-    caught, _, false, longest = score(cases)
-    assert caught >= 14 and false == 0 and longest < 0.2
+def test_no_wrong_warning_in_two_hundred_drafts():
+    scores = [score(given) for given in (cases, fresh_cases, final_cases, last_cases, closing_cases)]
+    assert sum(caught for caught, *_ in scores) >= 35 and sum(false for _, _, false, _ in scores) == 0
+    assert max(longest for *_, longest in scores) < 0.2
+
+
+def test_a_whole_number_with_a_comma():
+    fact, = second_look.facts("Output 26,400 units", TODAY)
+    assert fact.said == "26,400 units" and fact.values == [("unit", 26400)]
 
 
 class Screens:

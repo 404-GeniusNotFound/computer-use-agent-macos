@@ -26,7 +26,13 @@ READ = r"""
   const tidy = text => (text || '').replace(/\s+/g, ' ').trim();
   const holds = (outer, inner) => { for (let n = inner; n; n = n.parentNode || n.host) if (n === outer) return true; return false; };
   const byId = (el, ids) => ids.split(/\s+/).map(id => el.getRootNode().getElementById?.(id)?.innerText || '').join(' ');
-  const labelOf = el => tidy(el.labels?.[0]?.innerText || el.ariaLabel || (el.getAttribute('aria-labelledby') && byId(el, el.getAttribute('aria-labelledby'))) ||
+  const nameIn = label => {  // a label often goes around its field, and then the choices in the field are not part of the name
+    if (!label?.querySelector('select,textarea')) return label?.innerText;
+    const copy = label.cloneNode(true);
+    copy.querySelectorAll('select,textarea').forEach(field => field.remove());
+    return copy.textContent;
+  };
+  const labelOf = el => tidy(nameIn(el.labels?.[0]) || el.ariaLabel || (el.getAttribute('aria-labelledby') && byId(el, el.getAttribute('aria-labelledby'))) ||
     (el.tagName === 'SELECT' ? '' : el.innerText) || el.placeholder || el.title || (/^(submit|button|reset)$/.test(el.type) && el.value) ||
     el.querySelector('img[alt]:not([alt=""])')?.alt || el.querySelector('svg title')?.textContent || el.name).slice(0, 90);
   const valueOf = el => {
