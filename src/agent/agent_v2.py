@@ -288,6 +288,11 @@ class Tools(v1.Tools):
         self.call("launch_app", app_name=app, activate=self.in_front)
         self.surface, self.app = "app", app
 
+    @staticmethod
+    def reopen(app):
+        """Open an app the way a click in the Dock does, which gives it a window if it has none."""
+        subprocess.run(["open", "-a", app], capture_output=True, timeout=10, check=False)
+
     def press(self, mark):
         if self.surface == "web":
             return self.in_chrome(self.chrome.press, mark)
@@ -439,7 +444,7 @@ class Task:
         self.number, self.seen = self.number + 1, seen
         self.agent.screen_number = self.number
         self.screens[self.number] = seen
-        self.screens.pop(self.number - 5, None)
+        self.screens = {number: kept for number, kept in self.screens.items() if number > self.number - 5}
         self.screen_now = f"<<<SCREEN {self.number}\n{describe(seen)}\nSCREEN>>>"
         return self.screen_now
 
@@ -585,7 +590,8 @@ class Task:
         elif step["action"] != "scroll":
             self.last_typed = None  # sent, or left behind
         leaves = step["action"] == "enter" or step["direction"] == "back" or step["target"] and step["target"]["role"] in ("a", "link")
-        after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves else None, quick=more)
+        after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves else None, quick=more,
+                                          opening=step["app"] if step["action"] == "open_app" and self.agent.tools.surface == "app" else None)
         if state(after) != before:
             self.failures = 0
             self.note(step)
@@ -604,8 +610,10 @@ class Task:
         """Steps chosen together from one screen. Each is checked again on the screen as it is when its turn comes."""
         if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_LIST or not all(isinstance(step, dict) for step in steps):
             raise Refused(f"Give 1 to {MAX_LIST} steps.")
-        answer = ""
+        answer, chosen_from = "", self.screens.get(screen)
         for place, given in enumerate(steps):
+            if chosen_from is not None:
+                self.screens[screen] = chosen_from  # every step makes a new screen, and a long list must not outlive its own
             if given.get("action") not in ("press", "type", "enter", "scroll"):
                 raise Refused(f"Did the first {place}. '{given.get('action')}' can't be part of a list.\n{self.show(self.seen)}")
             step = self.step(given["action"], screen, mark=given.get("mark"), text=given.get("text"))
@@ -916,13 +924,16 @@ class AgentV2(v1.VoiceAgent):
         except (OSError, RuntimeError):
             pass
 
-    def look_settled(self, before=None, patience=None, quick=False):
+    def look_settled(self, before=None, patience=None, quick=False, opening=None):
         """Read the screen until it holds still. Quick when something has changed and stopped changing, patient when nothing has yet.
         Version 1 always waited for two readings a third of a second apart, which was most of the time that a step took."""
         patience = 6 * self.settle if patience is None or not self.settle else patience
         began, longest = time.time(), max(5, patience + 1) if self.settle else 0.2
         seen = now = since = problem = None
         while True:
+            if opening and not (seen and (seen["marks"] or seen["text"])) and time.time() - began > 2.5:
+                self.tools.reopen(opening)  # an app opened behind another one, or left without a window, sometimes shows none until it is in front
+                opening, longest = None, 15
             time.sleep(self.settle / 4)
             self.check_stop()
             try:

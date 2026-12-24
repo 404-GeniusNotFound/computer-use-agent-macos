@@ -47,8 +47,8 @@ jobs:
       - name: The Mac tools' own tests
         if: always()
         timeout-minutes: 3
-        # Without two that allow a step 8 ms and 1 ms, which these shared machines don't always manage.
-        run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q tests/test_resident_ax_daemon.py tests/test_native_ax_actuator.py tests/test_daemon_security.py --deselect "tests/test_resident_ax_daemon.py::TestBatchedSetOfMarksIndexer::test_07_batched_som_indexing_latency" --deselect "tests/test_resident_ax_daemon.py::TestCursorlessActuation::test_13_process_targeted_pid_click"
+        # Without those that allow a step 1 or 8 ms, which these shared machines don't always manage.
+        run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q tests/test_resident_ax_daemon.py tests/test_native_ax_actuator.py tests/test_daemon_security.py -k "not latency and not process_targeted_pid_click"
       - name: Work out 12 times 7 in Calculator
         if: always()
         timeout-minutes: 3
