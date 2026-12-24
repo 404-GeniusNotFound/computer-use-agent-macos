@@ -25,6 +25,16 @@ jobs:
         run: swift test
       - name: Speech to text, and the whole app with TextEdit
         run: tests/end_to_end.sh "$RUNNER_TEMP/out"
+      - name: English accents
+        if: always()
+        run: python3 tests/accents.py
+      - name: The real microphone path, through a virtual cable
+        if: always()
+        timeout-minutes: 10
+        run: |
+          brew install --quiet blackhole-2ch switchaudio-osx
+          sudo killall coreaudiod; sleep 3
+          tests/microphone.sh "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

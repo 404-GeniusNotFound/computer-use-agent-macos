@@ -4,7 +4,7 @@ import SwiftUI
 /// The small bubble at the bottom of the screen. It never takes the focus from the app being typed into.
 @MainActor
 final class Bubble {
-    enum Look: Equatable { case listening(hint: String), writing, message(String) }
+    enum Look: Equatable { case starting, listening(hint: String), writing, message(String) }
 
     final class Model: ObservableObject {
         @Published var look = Look.writing
@@ -28,9 +28,11 @@ final class Bubble {
         return panel
     }()
 
+    var isListening: Bool { if case .listening = model.look { return panel.isVisible } else { return false } }
+
     func show(_ look: Look, for seconds: Double? = nil) {
         hiding?.cancel()
-        if case .listening = look, case .listening = model.look, panel.isVisible {} else { model.levels = model.levels.map { _ in 0 } }
+        if case .listening = look, isListening {} else { model.levels = model.levels.map { _ in 0 } }
         model.look = look
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         if let area = screen?.visibleFrame {
@@ -63,6 +65,8 @@ private struct BubbleView: View {
     var body: some View {
         HStack(spacing: 10) {
             switch model.look {
+            case .starting:
+                Text("Starting the microphone").foregroundStyle(.white.opacity(0.75))
             case .listening(let hint):
                 HStack(spacing: 3) {
                     ForEach(model.levels.indices, id: \.self) { i in

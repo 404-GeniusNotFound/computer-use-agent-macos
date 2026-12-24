@@ -9,6 +9,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Model { case loading(Double), ready, failed(String) }
 
     private static let longest = 600.0  // seconds in one dictation
+    private static let silentStart = 3.0  // seconds to wait for the first sound from the microphone
+    private static let tail = 0.2  // seconds kept after the key is let go, for the end of the last word
     private static let quietest: Float = 0.02  // below this level nobody spoke
 
     private let ears = Ears(), paster = Paster(), bubble = Bubble()
@@ -19,10 +21,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var shortcut = Shortcut()
     private var hotKey: HotKey?, escape: HotKey?
     private var recording = false
+    private var ending = false  // the key is up, and the last word is still coming in
+    private var hearing = false  // sound has arrived since the key went down
+    private var pressedAt = 0.0
     private var recordingNumber = 0
     private var loudest: Float = 0
     private var work: Task<Void, Never>?
     private var last = ""  // in memory only
+    private var unwritten: [Float] = []  // the last recording, until its text has been delivered. In memory only
 
     override init() {
         let file = ProcessInfo.processInfo.environment["OPEN_DICTATION_SOUND"]
@@ -76,6 +82,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     private func pressed() {
+        if ending { return }
         switch model {
         case .ready: break
         case .loading(let part):
@@ -91,8 +98,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func released() {
         act(on: shortcut.up(at: now))
-        if recording, shortcut.isHandsFree { bubble.show(.listening(hint: "\(Settings.shortcut.name) to finish, Esc to cancel")) }
+        if recording, shortcut.isHandsFree, bubble.isListening { bubble.show(.listening(hint: handsFreeHint)) }
     }
+
+    private var handsFreeHint: String { "\(Settings.shortcut.name) to finish, Esc to cancel" }
 
     private func act(on action: Shortcut.Action) {
         switch action {
@@ -109,12 +118,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         loudest = 0
+        pressedAt = now
+        hearing = false
         recordingNumber += 1
         let number = recordingNumber
         do {
             try sound.start(level: { value in
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.recording else { return }
+                    guard let self, self.recording, self.recordingNumber == number else { return }
+                    if !self.hearing {  // say "Listening" only once sound really arrives
+                        self.hearing = true
+                        self.log(String(format: "listening after %.0f ms", (self.now - self.pressedAt) * 1000))
+                        self.bubble.show(.listening(hint: self.shortcut.isHandsFree ? self.handsFreeHint : "Listening"))
+                    }
                     self.loudest = max(self.loudest, value)
                     self.bubble.level(value)
                 }
@@ -129,60 +145,90 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         recording = true
         escape = HotKey(HotKey.escape, down: { [weak self] in self?.cancel() })
-        bubble.show(.listening(hint: "Listening"))
+        bubble.show(.starting)
         drawIcon()
+        DispatchQueue.main.asyncAfter(deadline: .now() + App.silentStart) { [weak self] in
+            guard let self, self.recording, self.recordingNumber == number, !self.hearing else { return }
+            _ = self.stopRecording()
+            self.log("the microphone sent nothing")
+            self.bubble.show(.message("The microphone is on but sends no sound. Try another one in System Settings, under Sound."), for: 6)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + App.longest) { [weak self] in
             if let self, self.recording, self.recordingNumber == number { self.finish() }
         }
     }
 
     private func stopRecording() -> [Float] {
+        endRecording()
+        return sound.stop()
+    }
+
+    private func endRecording() {
         recording = false
         shortcut.reset()
         escape?.remove()
         escape = nil
-        defer { drawIcon() }
-        return sound.stop()
+        drawIcon()
     }
 
     private func cancel() {
         guard recording else { return }
-        _ = stopRecording()
-        bubble.show(.message("Cancelled"), for: 1)
+        unwritten = stopRecording()
+        bubble.show(.message("Cancelled. To write it after all, use the menu."), for: 2)
         log("cancelled")
     }
 
     private func finish() {
         guard recording else { return }
-        let samples = stopRecording()
-        guard samples.count > Int(Recording.rate * 0.25), loudest >= App.quietest else {
-            bubble.show(.message("I didn't hear anything."), for: 2)
-            log("nothing heard")
-            return
-        }
+        endRecording()
+        ending = true
         let app = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let released = now
         bubble.show(.writing)
-        let before = work  // one at a time, in the order spoken
+        DispatchQueue.main.asyncAfter(deadline: .now() + App.tail) { [weak self] in
+            guard let self else { return }
+            self.ending = false
+            let samples = self.sound.stop()
+            self.unwritten = samples
+            guard samples.count > Int(Recording.rate * 0.25), self.loudest >= App.quietest else {
+                self.bubble.show(.message("I didn't hear anything."), for: 2)
+                self.log("nothing heard")
+                return
+            }
+            self.enqueue(samples, into: app, released: released)
+        }
+    }
+
+    /// One at a time, in the order spoken.
+    private func enqueue(_ samples: [Float], into app: pid_t?, released: Double) {
+        let before = work
         work = Task {
             await before?.value
-            await write(samples, into: app)
+            await write(samples, into: app, released: released)
         }
+    }
+
+    @objc private func writeAgain() {
+        guard case .ready = model, !recording, !unwritten.isEmpty else { return }
+        bubble.show(.writing)
+        enqueue(unwritten, into: NSWorkspace.shared.frontmostApplication?.processIdentifier, released: now)
     }
 
     // MARK: Writing
 
-    private func write(_ samples: [Float], into app: pid_t?) async {
+    private func write(_ samples: [Float], into app: pid_t?, released: Double) async {
         let started = now
         let heard: String
         do { heard = try await ears.read(samples) } catch {
             log("reading failed: \(error)")
-            say("The speech model could not read that. Please try again.")
+            say("That could not be read, but the recording is kept. Choose Write Last Recording in the menu.")
             return
         }
         let text = Tidy.text(heard, words: Settings.words, removeFillers: Settings.removeFillers && App.isEnglish(heard))
         log(String(format: "read %.1f s of sound in %.2f s", Double(samples.count) / Recording.rate, now - started))
         guard !text.isEmpty else { return say("I didn't catch any words.") }
         last = text
+        if unwritten == samples { unwritten = [] }  // from here the text itself is safe, in the menu
         // Never type into an app that came to the front after the person finished speaking.
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app else {
             paster.copy(text)
@@ -192,6 +238,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         log("\(outcome)")
         switch outcome {
         case .pasted:
+            log(String(format: "typed %.2f s after letting go", now - released))
             if !recording { bubble.hide() }
         case .passwordField:
             say("A password field or a secure app is active, so nothing was typed. Copy it from the menu.")
@@ -231,6 +278,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if case .failed = model { add("Try Again", #selector(tryAgain), to: menu) }
         menu.addItem(.separator())
         add("Copy Last Dictation", last.isEmpty ? nil : #selector(copyLast), to: menu)
+        add("Write Last Recording", unwritten.isEmpty ? nil : #selector(writeAgain), to: menu)
         add("Edit My Words…", #selector(editWords), to: menu)
         menu.addItem(.separator())
         let shortcuts = NSMenu()
