@@ -816,6 +816,13 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         return !words.isEmpty && words.count <= 3 && words.contains { ["stop", "cancel", "abort"].contains($0) }
     }
 
+    /// "Open Notes", "scroll down": complete as they are, so there is no need to wait for more.
+    func isShortCommand(_ transcript: String) -> Bool {
+        let words = transcript.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        return (2...4).contains(words.count) && ["open", "launch", "scroll", "go", "press", "click"].contains(words[0])
+            && !["and", "then", "to", "the", "on", "in", "for"].contains(words[words.count - 1])
+    }
+
     // Allows tests to verify sanity gate logic with controlled peak RMS
     func setSimulatedPeakRMS(_ rms: Float) {
         self.peakRMS = rms
@@ -935,7 +942,8 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             self.silenceTimer?.invalidate()
-            let threshold = saysStop(trimmed) ? 0.5 : max(0.8, min(4.0, self.vadSilenceThreshold))
+            let usual = max(0.8, min(4.0, self.vadSilenceThreshold))
+            let threshold = saysStop(trimmed) ? 0.5 : isShortCommand(trimmed) ? min(1.0, usual) : usual
             self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold, repeats: false) { [weak self] _ in
                 guard let self = self else { return }
                 let elapsed = Date().timeIntervalSince(self.lastVoiceActivityTime)
@@ -2202,6 +2210,8 @@ func runSelfTests() -> Int32 {
     assert(!speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: Single phantom syllable must be rejected even with high RMS")
     assert(speechManager.isValidDirective(transcript: "Open terminal"), "FAIL: Valid directive must pass sanity gate")
     assert(speechManager.isValidDirective(transcript: "Stop."), "FAIL: Stop must pass although it is one word")
+    assert(speechManager.isShortCommand("Open Notes."), "FAIL: a short command must not wait for the full pause")
+    assert(!speechManager.isShortCommand("Open Notes and"), "FAIL: an unfinished sentence must wait")
     assert(!speechManager.saysStop("Stop at the second shop"), "FAIL: a longer sentence is not a plain stop")
     print("✓ Test 5: SFSpeechRecognizer & AudioEngine Configuration PASSED")
 
