@@ -36,6 +36,9 @@ After you build it again, macOS may ask for these permissions again, because the
 | Hold **⌃⇧Space** and speak | The text is typed when you let go |
 | Tap **⌃⇧Space**, speak, tap again | The same, hands-free, for up to 10 minutes |
 | Press **Esc** | Nothing is typed |
+| Say "Monday at 6, wait, no, 9:30" | "Monday at 9:30" |
+| Say "forty five percent" | "45%" |
+| Say "scratch that" | The sentence before it goes |
 | Say "new line" or "new paragraph", with a short pause on each side | A line break |
 
 The menu has three other shortcuts, a copy of your last dictation, and Open at Login.
@@ -48,26 +51,38 @@ sat vick => Sathvik
 my email => me@example.com
 ```
 
-"Um" and "uh" are removed from English. Turn that off in the menu if you want every word.
+**Every word.** "Um" and "uh" are left out. For no changes at all, choose Type Exactly What I Say in the menu.
+
+**Nothing lost.** If a dictation was cancelled or could not be read, choose Write Last Recording in the menu.
+
+**Speed.** It reads what you have said each time you pause. If you pause for a moment before letting go, the text is already there.
 
 ## What it does with your text
 
 - It pastes, then gives you your clipboard back. If the other app doesn't take the text, it tells you and leaves the text on the clipboard.
 - It types nothing into password fields, or into an app that came to the front after you finished speaking.
-- It keeps no history. Only the last dictation is kept, in memory, until you quit.
+- It keeps no history. The last text, and a recording that has not been written yet, stay in memory until the next one or until you quit. Neither is saved to disk.
 - The microphone is on only while you dictate.
 
 ## Limits
 
 - English and 24 other European languages. **No Hindi or other Indian languages.**
-- It does not rewrite your sentences, as Wispr Flow does.
+- It does not rewrite whole sentences, as Wispr Flow does. Corrections work for times, numbers, days and months, and when you say "scratch that".
 - The text appears when you finish, not word by word.
 
 ## What has been tested
 
-`tests/end_to_end.sh` runs the real app on a Mac at GitHub (macOS 26). All of it passed on 23 December 2026. It presses the shortcut and checks that the words arrive in TextEdit, with a sound file of a Mac voice in place of the microphone. It also checks hands-free, Escape, the clipboard, and what happens when no app takes the text. `swift test` covers the text rules.
+On a Mac at GitHub, with the Mac's own voices speaking:
 
-Not tested yet: a real microphone and voice, the permission steps, macOS 27.3, and apps other than TextEdit.
+| Test | What it does |
+|---|---|
+| `tests/end_to_end.sh` | Presses the shortcut and looks for the words in TextEdit. Also hands-free, Esc, the clipboard, and no app taking the text |
+| `tests/microphone.sh` | The same through the real microphone path, with a virtual cable as the microphone |
+| `tests/accents.py` | Four sentences in American, British, Indian, Australian, Irish and South African voices |
+| `tests/tidy.py` | Numbers, corrections and line breaks |
+| `swift test` | The text rules and the shortcut |
+
+Clean computer voices are an easy test. Not tested yet: a person's voice, background noise, a Bluetooth headset, the permission steps, macOS 27.3, and apps other than TextEdit.
 
 ## Credits
 
