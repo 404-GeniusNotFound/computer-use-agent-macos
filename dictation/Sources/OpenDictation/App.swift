@@ -1,7 +1,6 @@
 import AppKit
 import AVFoundation
 import DictationCore
-import FluidAudio
 import NaturalLanguage
 import ServiceManagement
 
@@ -281,9 +280,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     static func tidy(_ heard: String) -> String {
-        Tidy.text(heard, words: Settings.words, exact: Settings.exact || !isEnglish(heard)) {
-            TextNormalizer.shared.normalizeSentence($0, smallNumbersAsWords: true)
-        }
+        Tidy.text(heard, words: Settings.words, exact: Settings.exact || !isEnglish(heard))
     }
 
     /// The rules are for English. "Um", for example, is a real word in German and Portuguese.

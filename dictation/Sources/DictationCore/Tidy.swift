@@ -2,10 +2,10 @@ import Foundation
 
 /// Turns what the speech model heard into what should be typed.
 public enum Tidy {
-    /// `exact` leaves out the English rules. `numbers` writes "forty five percent" as "45%".
-    public static func text(_ heard: String, words: [Word] = [], exact: Bool = false, numbers: (String) -> String = { $0 }) -> String {
+    /// `exact` leaves out the English rules. The speech model already writes "forty five percent" as "45%".
+    public static func text(_ heard: String, words: [Word] = [], exact: Bool = false) -> String {
         var text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !exact { text = withCorrections(numbers(withoutFillers(text))) }
+        if !exact { text = withCorrections(withoutFillers(text)) }
         text = withLineBreaks(text)
         text = Word.apply(words, to: text)
         return text.contains { $0.isLetter || $0.isNumber || $0.isSymbol } ? text : ""
