@@ -21,6 +21,18 @@ PAGES = {
     "/long": START + "<a href=/slow>Next page</a>" + "".join(f"<p>Paragraph number {n} of a very long page.</p>" for n in range(400)),
     "/chat": START + "<h1>Chat</h1><div style='height:300px;overflow-y:auto'>" + "".join(f"<button style='display:block'>Message {n}</button>" for n in range(60)) + "</div>",
     "/short": START + """<input aria-label=Code maxlength=3><button onclick="void 0">Dead</button>""",
+    # What makes real websites hard: new tabs, questions from the page, frames, web components, lists of choices and dates
+    "/hard": START + """<h1>Order</h1><a href=/long target=_blank>Terms</a>
+        <button onclick="r.textContent=confirm('Delete all orders?')?'Deleted':'Kept'">Clean up</button>
+        <button onclick="alert('Saved for later');r.textContent='Noted'">Save</button>
+        <select aria-label=Size onchange="r.textContent='Size '+value"><option value=s>Small<option value=l>Large</select>
+        <input type=date aria-label=Day onchange="r.textContent='Day '+value">
+        <iframe src=/inner width=400 height=80></iframe><iframe src=OTHER/inner2 width=400 height=80></iframe>
+        <x-card></x-card><p id=r></p><script>customElements.define('x-card',class extends HTMLElement{connectedCallback(){
+        this.attachShadow({mode:'open'}).innerHTML='<button>Add gift card</button>';
+        this.shadowRoot.querySelector('button').onclick=()=>r.textContent='Gift card added'}})</script>""",
+    "/inner": "<input aria-label=Coupon oninput=\"parent.r.textContent='Coupon '+value\">",
+    "/inner2": "<button onclick=\"textContent='Agreed to cookies'\">Agree</button>",
 }
 
 
@@ -31,7 +43,7 @@ class Site(BaseHTTPRequestHandler):
         self.send_response(200 if self.path in PAGES else 404)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(PAGES.get(self.path, "").encode())
+        self.wfile.write(PAGES.get(self.path, "").replace("OTHER", f"http://localhost:{self.server.server_port}").encode())
 
     def log_message(self, *_):
         pass
@@ -80,7 +92,20 @@ def main():
         step("type", "does not show that text", screen=task.number, mark=number("Code"), text="12345")
         step("press", "Nothing changed", wrong=True, screen=task.number, marks=[number("Dead")])
         step("press", "This is the newest", wrong=True, screen=1, marks=[1])
-        step("finish", "ended", say="Done.", evidence="Dead")
+        step("open_url", "Order", url=f"{base}/hard")
+        step("press", "Coupon", screen=task.number, marks=[number("Add gift card")])
+        step("type", "Size l", screen=task.number, mark=number("Size"), text="Large")
+        step("type", "no such choice", wrong=True, screen=task.number, mark=number("Size"), text="Huge")
+        step("type", "Day 2027-01-31", screen=task.number, mark=number("Day"), text="2027-01-31")
+        step("type", "Coupon SAVE5", screen=task.number, mark=number("Coupon"), text="SAVE5")
+        step("press", "Agreed to cookies", screen=task.number, marks=[number("Agree")])
+        step("press", "Saved for later", screen=task.number, marks=[number("Save")])
+        step("press", "Noted", screen=task.number, marks=[number("OK")])
+        step("press", "Paragraph number 0", screen=task.number, marks=[number("Terms")])
+        step("press", "Order", screen=task.number, marks=[next(m["mark"] for m in task.seen["marks"] if m.get("tab"))])
+        step("press", "Delete all orders?", screen=task.number, marks=[number("Clean up")])
+        step("press", "Kept", screen=task.number, marks=[number("Cancel")])
+        step("finish", "ended", say="Done.", evidence="Kept")
     finally:
         agent.close()
         subprocess.run(["pkill", "-f", "--", f"--user-data-dir={agent_v2.v1.CHROME_PROFILE}"], check=False)

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""One long task across a website, Calculator and TextEdit, with a half-filled web form that must survive the trip.
+It uses the agent's own checks and the real tools. The steps are scripted, so Gemini is not needed.
+
+    MAC_AGENT_CHROME_PROFILE=$(mktemp -d) MAC_AGENT_CHROME_PORT=9444 python3 tests/mac_long.py
+"""
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
+import agent_v2  # noqa: E402
+
+FORM = b"""<!doctype html><meta charset=utf-8><title>Order</title><h1>Tickets cost 7 each</h1>
+<form onsubmit="event.preventDefault();r.textContent='Thank you '+n.value+', total '+t.value">
+<input id=n aria-label=Name><input id=t aria-label=Total><button>Place order</button></form><p id=r></p>"""
+KEYS = [{"1", "one"}, {"2", "two"}, {"\u00d7", "multiply", "x", "*"}, {"7", "seven"}, {"=", "equals"}]
+
+
+class Site(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(FORM)
+
+    def log_message(self, *_):
+        pass
+
+
+class NoBrain:
+    def start(self):
+        pass
+
+    close = start
+
+
+def main():
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    questions = []
+
+    def ask(question):
+        questions.append(question)
+        agent.answer("yes")
+
+    agent = agent_v2.AgentV2(say=print, ask=ask, brain=NoBrain(), log=lambda line: None)
+    task = agent_v2.Task(agent)
+    began = time.time()
+
+    def step(name, expected, **given):
+        started = time.time()
+        text, failed = task.call(name, given)
+        good = expected in text and not failed
+        print(f"{'ok ' if good else 'BAD'} {time.time() - started:5.2f} s  {name} {given}", flush=True)
+        if not good:
+            sys.exit(text[:3000])
+
+    def number(*names, role=""):
+        found = next((m["mark"] for m in task.seen["marks"] if agent_v2.v1.plain(m["label"]) in names and role in m["role"].lower()), None)
+        return found or sys.exit(f"There is no {names} on this screen:\n{task.screen_now[:3000]}")
+
+    try:
+        step("open_url", "Tickets cost 7", url=f"http://127.0.0.1:{site.server_port}/")
+        step("type", "Asha", screen=task.number, mark=number("name"), text="Asha")
+        step("open_app", "Calculator", app="Calculator")
+        step("press", "84", screen=task.number, marks=[number(*names) for names in KEYS])
+        step("open_app", "TextEdit", app="TextEdit")
+        if any(m["label"] == "New Document" for m in task.seen["marks"]):
+            step("press", "", screen=task.number, marks=[number("new document")])
+        page = next((m["mark"] for m in task.seen["marks"] if "textarea" in m["role"].lower().replace(" ", "")), None) or sys.exit(task.screen_now[:3000])
+        step("type", "12 tickets: 84", screen=task.number, mark=page, text="12 tickets: 84")
+        step("open_app", "Asha", app="Google Chrome")
+        step("type", "84", screen=task.number, mark=number("total"), text="84")
+        step("press", "Thank you Asha, total 84", screen=task.number, marks=[number("place order")])
+        step("finish", "ended", say="Ordered.", evidence="Thank you Asha")
+        print(f"The whole task took {time.time() - began:.1f} s without Gemini. Asked: {questions}")
+        sys.exit(0 if len(questions) == 1 else "It should have asked once, before placing the order.")
+    finally:
+        agent.close()
+        subprocess.run(["pkill", "-f", "--", f"--user-data-dir={agent_v2.v1.CHROME_PROFILE}"], check=False)
+
+
+if __name__ == "__main__":
+    main()

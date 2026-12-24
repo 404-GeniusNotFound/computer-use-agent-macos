@@ -37,6 +37,7 @@ from urllib.parse import quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice_agent as v1  # noqa: E402
+import web  # noqa: E402
 from voice_agent import Stopped, ToolError  # noqa: E402
 
 AGENT, SERVER = "mac-operator", "mac"
@@ -61,32 +62,6 @@ SECRET_FIELD = re.compile(
     r"pass(word|code|phrase)|\bpin\b(?! ?code)|\botp\b|one[- ]time (code|password)|verification code|security code|\bcv[vc]\d?\b|card number", re.I)
 MORE_BLOCKED_APPS = re.compile(r"kitty|ghostty|alacritty|wezterm|\bhyper\b|\btabby\b", re.I)
 
-# On a long page, version 1 only ever read the first 3,000 characters. This reads on from what is in view.
-READ_PAGE = v1.READ_PAGE.replace("document.body.innerText.slice(0, 3000)", """(() => {
-    const all = document.body.innerText;
-    if (all.length <= 3000) return all;
-    const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let out = '', started = false, node;
-    while (out.length < 3000 && (node = nodes.nextNode())) {
-      const parent = node.parentElement;
-      if (!node.data.trim() || !parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
-      const r = parent.getBoundingClientRect();
-      if (!r.width || !r.height || !started && r.bottom <= 0) continue;
-      if (parent.checkVisibility && !parent.checkVisibility({visibilityProperty: true})) continue;
-      started = true;
-      out += (getComputedStyle(parent).display.startsWith('inline') ? '' : '\\n') + node.data.replace(/\\s+/g, ' ');
-    }
-    return out.trim() + '\\n(' + (node ? 'Part of a long page. Scroll for more.' : 'The end of a long page.') + ')';
-  })()""").replace("title: document.title,", """title: document.title,
-    busy: document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].some(e => e.getClientRects().length),""")
-# Scrolls the part of the page that can scroll, which in a chat or a mailbox is not the page itself.
-MOVE = """(() => {
-  let part = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
-  while (part && !(part.scrollHeight > part.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(part).overflowY))) part = part.parentElement;
-  part = part || document.scrollingElement;
-  const far = {down: part.scrollTop + part.clientHeight * 0.8, up: part.scrollTop - part.clientHeight * 0.8, top: 0, bottom: part.scrollHeight};
-  part.scrollTo({top: far[WHERE], behavior: 'instant'});
-})()"""
 SITES = {"youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "google": "https://www.google.com", "whatsapp": "https://web.whatsapp.com",
          "google maps": "https://www.google.com/maps", "google calendar": "https://calendar.google.com", "google drive": "https://drive.google.com",
          "github": "https://github.com", "linkedin": "https://www.linkedin.com", "wikipedia": "https://www.wikipedia.org"}
@@ -99,8 +74,9 @@ How to work:
 1. Open what you need with open_app or open_url. Use a website when the app is not installed.
 2. Each tool answers with the screen as it is now: its number, its controls and its text. Pass that screen number to press and type, with the number of the control.
 3. Read the new screen after every step. If nothing changed, try another way. When you already know several steps on one screen, send them together with steps: it is much faster.
-4. When the screen shows that the task is finished, call finish. Copy the exact words that prove it into "evidence", and tell the person the result in "say".
-5. If it can't be done, for example because a sign-in is needed, call give_up and say why.
+4. A task can go through several apps and sites. Note what you need from one screen before you leave it. A link may open a new tab: the other tabs are listed as "browser tab" controls.
+5. When the screen shows that the task is finished, call finish. Copy the exact words that prove it into "evidence", and tell the person the result in "say".
+6. If it can't be done, for example because a sign-in is needed, call give_up and say why.
 
 Rules:
 - Every task ends with finish or give_up. Never end with an ordinary message.
@@ -124,11 +100,11 @@ TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 SCREEN = {"type": "integer", "description": "The number of the screen you read the control from"}
 TOOLS = [
     tool("look", "Read the screen again without changing anything."),
-    tool("open_app", "Open or switch to a Mac app, for example Calculator or Notes.", ["app"], app=TEXT),
+    tool("open_app", "Open or switch to a Mac app, for example Calculator or Notes. Chrome goes back to the web pages you had open, as you left them.", ["app"], app=TEXT),
     tool("open_url", "Open a full https address in the agent's own Chrome.", ["url"], url=TEXT),
     tool("press", f"Press one control, or up to {MAX_LIST} in order, such as the keys of a calculation.", ["screen", "marks"],
          screen=SCREEN, marks={"type": "array", "items": NUMBER, "minItems": 1, "maxItems": MAX_LIST}),
-    tool("type", "Put text into a field. This does not press Return.", ["screen", "mark", "text"], screen=SCREEN, mark=NUMBER, text=TEXT),
+    tool("type", "Put text into a field, replacing what is there. This does not press Return. Also picks from a list of choices, and sets a date (2026-12-31) or time (18:30).", ["screen", "mark", "text"], screen=SCREEN, mark=NUMBER, text=TEXT),
     tool("steps", f"Do up to {MAX_LIST} steps in order on one screen, such as filling in a form. Stops early if a control has gone or needs a yes.",
          ["screen", "steps"], screen=SCREEN, steps={"type": "array", "minItems": 1, "maxItems": MAX_LIST, "items": {
              "type": "object", "required": ["action"], "additionalProperties": False, "properties": {
@@ -271,7 +247,46 @@ class NotAllowed(ToolError):
 
 
 class Tools(v1.Tools):
-    """The same Mac tools, except that a call can be cut short: by the stop button, or because it hangs."""
+    """The same Mac tools for apps, and a better way to work with Chrome. A call can be cut short: by the stop button, or because it hangs."""
+
+    def __init__(self):
+        super().__init__()
+        self.chrome = web.Chrome(v1.CHROME_PORT)
+
+    def in_chrome(self, act, *given):
+        try:
+            if not self.chrome.connect():
+                raise ToolError("Chrome is not open.")
+            return act(*given)
+        except (web.ChromeError, OSError) as error:
+            raise ToolError(str(error)) from None
+
+    def open_url(self, url):
+        if not self.chrome.connect():
+            Path(v1.CHROME_PROFILE).mkdir(parents=True, exist_ok=True)
+            self.call("launch_browser", action="launch", url="about:blank", port=v1.CHROME_PORT, user_data_dir=v1.CHROME_PROFILE,
+                      headless=os.environ.get("MAC_AGENT_HEADLESS") == "1")
+        self.surface, self.app = "web", "Chrome"
+        self.in_chrome(self.chrome.open, url)
+
+    def open_app(self, app):
+        if re.fullmatch(r"(the )?(google )?(chrome|browser)", app, re.I) and self.chrome.connect():
+            self.surface, self.app = "web", "Chrome"  # back to the pages it was working on
+            return self.in_chrome(self.chrome.show)
+        return super().open_app(app)
+
+    def press(self, mark):
+        return self.in_chrome(self.chrome.press, mark) if self.surface == "web" else super().press(mark)
+
+    def type(self, mark, text):
+        return self.in_chrome(self.chrome.type, mark, text) if self.surface == "web" else super().type(mark, text)
+
+    def enter(self):
+        self.in_chrome(self.chrome.enter)
+
+    def close(self):
+        self.chrome.close()
+        super().close()
 
     def call(self, name, **arguments):
         limit = threading.Timer(TOOL_SECONDS, self.interrupt)
@@ -298,17 +313,13 @@ class Tools(v1.Tools):
         return seen
 
     def look_at_page(self):
-        raw = self.browser("eval_js", code=READ_PAGE)
-        start, end = raw.find("{"), raw.rfind("}")
-        if start < 0:
-            raise ToolError("The page could not be read.")
-        seen = json.loads(raw[start:end + 1])
+        seen = self.in_chrome(self.chrome.look)
         for number, mark in enumerate(seen["marks"], 1):
             mark["mark"] = number
         return seen
 
     def move(self, direction):
-        self.browser("eval_js", code="history.back()" if direction == "back" else MOVE.replace("WHERE", json.dumps(direction)))
+        self.in_chrome(self.chrome.move, direction)
 
     def warm(self):
         """Start the tools now, so that the first step does not have to wait for them. It opens nothing."""

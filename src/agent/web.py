@@ -1,0 +1,430 @@
+"""Chrome for version 2 of the agent: one lasting connection that reads and works web pages.
+
+It sees what a person sees: controls inside frames and web components, tabs that a link opened, and the small
+windows in which a page asks "Are you sure?". The scripts run apart from the page's own, so a page can't change them.
+"""
+import itertools
+import json
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from perception.chrome_cdp import MinimalWebSocketClient  # noqa: E402
+
+WORLD = "mac-agent"
+PATIENCE = 8  # seconds for one answer from Chrome
+
+READ = r"""
+(() => {
+  const PICK = 'a[href],button,input,select,textarea,summary,[contenteditable=""],[contenteditable=true],[role=button],[role=link],[role=textbox],[role=searchbox],' +
+    '[role=combobox],[role=option],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=treeitem],[role=gridcell],[role=listitem],[role=row],[role=slider]';
+  const LIMIT = 120, marks = [], extra = [];
+  globalThis.__marks = [];
+  const tidy = text => (text || '').replace(/\s+/g, ' ').trim();
+  const holds = (outer, inner) => { for (let n = inner; n; n = n.parentNode || n.host) if (n === outer) return true; return false; };
+  const byId = (el, ids) => ids.split(/\s+/).map(id => el.getRootNode().getElementById?.(id)?.innerText || '').join(' ');
+  const labelOf = el => tidy(el.labels?.[0]?.innerText || el.ariaLabel || (el.getAttribute('aria-labelledby') && byId(el, el.getAttribute('aria-labelledby'))) ||
+    (el.tagName === 'SELECT' ? '' : el.innerText) || el.placeholder || el.title || (/^(submit|button|reset)$/.test(el.type) && el.value) ||
+    el.querySelector('img[alt]:not([alt=""])')?.alt || el.querySelector('svg title')?.textContent || el.name).slice(0, 90);
+  const valueOf = el => {
+    if (/^(checkbox|radio)$/.test(el.type)) return el.checked ? 'on' : 'off';
+    if (el.ariaChecked && el.ariaChecked !== 'null') return el.ariaChecked === 'true' ? 'on' : 'off';
+    if (el.tagName === 'SELECT') return tidy(el.selectedOptions[0]?.text) + ' (choices: ' + [...el.options].slice(0, 20).map(o => tidy(o.text)).join(' | ') + (el.options.length > 20 ? ' ...' : '') + ')';
+    if (/^(submit|button|reset)$/.test(el.type)) return '';
+    if (el.ariaSelected === 'true') return 'selected';
+    if (el.ariaExpanded === 'true') return 'open';
+    return String(el.value ?? (el.isContentEditable ? el.innerText : '') ?? '').slice(0, 200);
+  };
+  const words = root => {
+    const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let out = '', node;
+    while (out.length < 1500 && (node = nodes.nextNode())) if (node.data.trim() && !/^(SCRIPT|STYLE)$/.test(node.parentElement?.tagName)) out += tidy(node.data) + '\n';
+    return out.trim();
+  };
+  const walk = (root, dx, dy, view) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (marks.length >= LIMIT) return;
+      if (el.shadowRoot) { extra.push(words(el.shadowRoot)); walk(el.shadowRoot, dx, dy, view); }
+      const r = el.getBoundingClientRect();
+      if (r.width < 3 || r.height < 3 || r.top >= view.innerHeight || r.bottom <= 0 || r.left >= view.innerWidth || r.right <= 0) continue;
+      if (el.tagName === 'IFRAME') {
+        let inside = null;
+        try { inside = el.contentDocument; } catch {}
+        if (inside?.body) { extra.push('(In a frame) ' + inside.body.innerText.slice(0, 1500)); walk(inside, dx + r.left + el.clientLeft, dy + r.top + el.clientTop, el.contentWindow); }
+        continue;
+      }
+      const listed = el.matches(PICK), style = view.getComputedStyle(el);
+      if (!listed && !(style.cursor === 'pointer' && el.innerText && el.innerText.length < 120 && view.getComputedStyle(el.parentElement || el).cursor !== 'pointer' &&
+          !el.closest(PICK) && !el.querySelector(PICK) && !(el.tagName === 'LABEL' && el.control))) continue;
+      if (style.visibility === 'hidden' || style.opacity === '0' && el.type !== 'checkbox' && el.type !== 'radio' || el.disabled || el.ariaDisabled === 'true') continue;
+      if (el.type === 'password' || el.type === 'hidden' || el.type === 'file' || /cc-|one-time-code/.test(el.autocomplete || '')) continue;
+      const box = el.getClientRects()[0] || r, x = box.left + box.width / 2, y = box.top + box.height / 2;
+      const top = (el.getRootNode().elementFromPoint ? el.getRootNode() : view.document).elementFromPoint(x, y);
+      if (top && !holds(el, top) && !holds(top, el) && !(el.labels?.[0] && holds(el.labels[0], top))) continue;
+      const label = labelOf(el), value = valueOf(el);
+      marks.push({role: listed ? el.getAttribute('role') || el.tagName.toLowerCase() : 'button', label, value: value === label && !el.isContentEditable ? '' : value,
+                  kind: el.type || '', index: globalThis.__marks.length});
+      globalThis.__marks.push({el, dx, dy});
+    }
+  };
+  walk(document, 0, 0, window);
+  const all = document.body ? document.body.innerText : '';
+  let text = all;
+  if (all.length > 3000) {
+    const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let out = '', started = false, node;
+    while (out.length < 3000 && (node = nodes.nextNode())) {
+      const parent = node.parentElement;
+      if (!node.data.trim() || !parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
+      const r = parent.getBoundingClientRect();
+      if (!r.width || !r.height || !started && r.bottom <= 0) continue;
+      if (parent.checkVisibility && !parent.checkVisibility({visibilityProperty: true})) continue;
+      started = true;
+      out += (getComputedStyle(parent).display.startsWith('inline') ? '' : '\n') + node.data.replace(/\s+/g, ' ');
+    }
+    text = out.trim() + '\n(' + (node ? 'Part of a long page. Scroll for more.' : 'The end of a long page.') + ')';
+  }
+  return {url: location.href, title: document.title, text: [text, ...extra.filter(Boolean)].join('\n').slice(0, 6000), marks,
+    busy: document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].some(e => e.getClientRects().length)};
+})()"""
+
+# Where to press a control now, which may not be where it was when the page was read.
+AIM = r"""
+(index => {
+  const {el, dx, dy} = globalThis.__marks?.[index] || {};
+  if (!el || !el.isConnected) return {gone: true};
+  const view = el.ownerDocument.defaultView;
+  let r = el.getClientRects()[0] || el.getBoundingClientRect();
+  if (r.top < 0 || r.bottom > view.innerHeight || r.left < 0 || r.right > view.innerWidth) {
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    r = el.getClientRects()[0] || el.getBoundingClientRect();
+  }
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const top = (el.getRootNode().elementFromPoint ? el.getRootNode() : view.document).elementFromPoint(x, y);
+  const holds = (outer, inner) => { for (let n = inner; n; n = n.parentNode || n.host) if (n === outer) return true; return false; };
+  const covered = top && !holds(el, top) && !holds(top, el) && !(el.labels?.[0] && holds(el.labels[0], top));
+  return {x: x + dx, y: y + dy, covered: covered ? (top.innerText || top.ariaLabel || top.tagName).slice(0, 60) : ''};
+})(INDEX)"""
+
+# Fields that do not take ordinary typing: lists of choices, dates, times, colours and sliders. Returns false for all others.
+SET = r"""
+((index, text) => {
+  const el = globalThis.__marks?.[index]?.el, same = s => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!el) return false;
+  if (el.tagName === 'SELECT') {
+    const options = [...el.options], found = options.find(o => same(o.text) === same(text)) || options.filter(o => same(o.text).includes(same(text)))[0];
+    if (!found) return 'There is no such choice.';
+    el.value = found.value;
+  } else if (/^(date|time|month|week|datetime-local|color|range)$/.test(el.type)) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, text);
+    if (!el.value) return 'That is not how this field wants it. A date is 2026-12-31, and a time is 18:30.';
+  } else {
+    el.focus();
+    if (el.select) el.select(); else if (el.isContentEditable) el.ownerDocument.getSelection().selectAllChildren(el);
+    return false;
+  }
+  el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})(INDEX, TEXT)"""
+
+# Scrolls the part of the page that can scroll, which in a chat or a mailbox is not the page itself.
+MOVE = r"""
+(where => {
+  let part = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  while (part && !(part.scrollHeight > part.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(part).overflowY))) part = part.parentElement;
+  part = part || document.scrollingElement;
+  const far = {down: part.scrollTop + part.clientHeight * 0.8, up: part.scrollTop - part.clientHeight * 0.8, top: 0, bottom: part.scrollHeight};
+  part.scrollTo({top: far[where], behavior: 'instant'});
+})(WHERE)"""
+
+
+class ChromeError(RuntimeError):
+    pass
+
+
+class Gone(ChromeError):
+    """The page or the frame went away while it was being used, which is normal when a page changes."""
+
+
+class Page:
+    """A tab, or a frame from another site inside one."""
+
+    def __init__(self, session, target, parent=None):
+        self.session, self.target, self.parent = session, target["targetId"], parent
+        self.title, self.opener = target.get("title", ""), target.get("openerId")
+        self.context, self.loading, self.dialog = None, False, None
+
+
+class Chrome:
+    def __init__(self, port):
+        self.port, self.link = port, None
+        self.numbers, self.news = itertools.count(1), threading.Condition()
+        self.sending = threading.Lock()
+        self.answers, self.pages, self.current = {}, {}, None
+
+    # The connection
+
+    def running(self):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/version", timeout=1) as reply:
+                return json.load(reply)["webSocketDebuggerUrl"]
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def connect(self):
+        """Connect if needed. False means that Chrome is not running."""
+        if self.link:
+            return True
+        address = self.running()
+        if not address:
+            return False
+        link = MinimalWebSocketClient(address, timeout=3)
+        link.connect()
+        link.sock.settimeout(None)
+        self.answers, self.pages, self.current, self.link = {}, {}, None, link
+        threading.Thread(target=self.listen, args=(link,), daemon=True).start()
+        self.send("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
+        with self.news:
+            self.news.wait_for(lambda: self.tabs(), timeout=3)
+        self.pick_visible()
+        return True
+
+    def listen(self, link):
+        try:
+            while True:
+                message = json.loads(link.recv_text())
+                with self.news:
+                    if "id" in message:
+                        if message["id"] in self.answers:  # someone is still waiting for it
+                            self.answers[message["id"]] = message
+                    else:
+                        self.note(message["method"], message.get("params", {}), message.get("sessionId"))
+                    self.news.notify_all()
+        except (OSError, ValueError, AttributeError):
+            pass
+        with self.news:
+            if self.link is link:
+                self.link = None
+            self.news.notify_all()
+
+    def note(self, event, given, session):
+        """Something happened in Chrome. Runs on the listening thread, so it must not wait for an answer."""
+        page = self.pages.get(session)
+        if event == "Target.attachedToTarget":
+            target = given["targetInfo"]
+            if target["type"] not in ("page", "iframe") or target["url"].startswith(("devtools:", "chrome-extension:")):
+                return
+            new = Page(given["sessionId"], target, page)
+            self.pages[new.session] = new
+            for method, more in (("Page.enable", {}), ("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True})):
+                self.post(method, more, new.session)
+            now = self.pages.get(self.current)
+            if target["type"] == "page" and (now is None or new.opener == now.target):  # a link opened a new tab, so follow it
+                self.current = new.session
+        elif event == "Target.detachedFromTarget":
+            old = self.pages.pop(given["sessionId"], None)
+            if old and self.current == old.session:
+                tabs = self.tabs()
+                self.current = next((p.session for p in tabs if p.target == old.opener), tabs[-1].session if tabs else None)
+        elif page and event == "Page.javascriptDialogOpening":
+            page.dialog = given
+        elif page and event == "Page.javascriptDialogClosed":
+            page.dialog = None
+        elif page and event == "Page.frameNavigated" and not given["frame"].get("parentId"):
+            page.context, page.title = None, given["frame"].get("name") or page.title
+        elif page and event in ("Page.frameStartedLoading", "Page.frameStoppedLoading") and given["frameId"] == page.target:
+            page.loading = event == "Page.frameStartedLoading"
+
+    def post(self, method, given, session=None):
+        link, number = self.link, next(self.numbers)
+        if not link:
+            raise Gone("Chrome was closed.")
+        message = {"id": number, "method": method, "params": given}
+        if session:
+            message["sessionId"] = session
+        with self.sending:
+            link.send_text(json.dumps(message))
+        return number
+
+    def send(self, method, session=None, stop_at_dialog=False, **given):
+        """One request and its answer. With stop_at_dialog, a window that the page opened meanwhile counts as an answer."""
+        with self.news:
+            page, link = self.pages.get(session), self.link
+            try:
+                number = self.post(method, given, session)
+            except OSError:
+                raise Gone("Chrome was closed.") from None
+            self.answers[number] = None
+            try:
+                done = self.news.wait_for(lambda: self.answers[number] or self.link is not link or session and session not in self.pages or
+                                          stop_at_dialog and page.dialog, timeout=PATIENCE)
+                answer = self.answers.pop(number)
+            except KeyError:
+                raise Gone("Chrome was closed.") from None
+        if answer is None:
+            if done and stop_at_dialog and page and page.dialog:
+                return {}
+            raise Gone("The page was closed.") if done else ChromeError("The page does not respond.")
+        if "error" in answer:
+            said = answer["error"].get("message", "")
+            raise (Gone if "context" in said or "Session" in said or "destroyed" in said else ChromeError)(said)
+        return answer["result"]
+
+    # Tabs
+
+    def tabs(self):
+        return [page for page in self.pages.values() if page.parent is None]
+
+    def pick_visible(self):
+        """The tab that is in front, which may not be the one used last."""
+        for page in self.tabs():
+            try:
+                if not page.dialog and self.run("document.visibilityState", page) == "visible" and self.run("document.hasFocus()", page):
+                    self.current = page.session
+                    return
+            except ChromeError:
+                pass
+
+    def show(self):
+        """Bring the page it was working on back to the front."""
+        self.pick_visible()
+        self.send("Page.bringToFront", self.page.session)
+
+    @property
+    def page(self):
+        page = self.pages.get(self.current)
+        if page is None:
+            raise Gone("No page is open.")
+        return page
+
+    # Reading
+
+    def run(self, code, page):
+        """Run one of our own scripts in a page, out of reach of the page's scripts."""
+        if page.context is None:
+            frame = self.send("Page.getFrameTree", page.session)["frameTree"]["frame"]["id"]
+            page.context = self.send("Page.createIsolatedWorld", page.session, frameId=frame, worldName=WORLD)["executionContextId"]
+        try:
+            answer = self.send("Runtime.evaluate", page.session, expression=code, contextId=page.context, returnByValue=True)
+        except Gone:
+            page.context = None
+            raise
+        if "exceptionDetails" in answer:
+            raise ChromeError(answer["exceptionDetails"].get("exception", {}).get("description", "The page could not be read.")[:200])
+        return answer["result"].get("value")
+
+    def look(self):
+        for attempt in range(3):
+            page = self.page
+            if page.dialog:
+                return self.look_at_dialog(page)
+            try:
+                seen = self.run(READ, page)
+                break
+            except Gone:  # it moved to another page in between
+                if attempt == 2:
+                    raise
+                time.sleep(0.05)
+        page.title, seen["busy"] = seen["title"], seen["busy"] or page.loading
+        for mark in seen["marks"]:
+            mark["page"] = page.session
+        for frame in [p for p in self.pages.values() if p.parent and self.top(p) is page]:
+            try:
+                inside = self.run(READ, frame)
+            except ChromeError:
+                continue
+            if inside["marks"] or inside["text"]:
+                seen["text"] += f"\n(In a frame) {inside['text'][:1500]}"
+                seen["marks"] += [{**mark, "page": frame.session} for mark in inside["marks"]]
+        seen["marks"] += [{"role": "browser tab", "label": tab.title[:90] or "Untitled", "value": "", "page": tab.session, "tab": True}
+                          for tab in self.tabs() if tab is not page][:8]
+        return seen
+
+    @staticmethod
+    def look_at_dialog(page):
+        """alert(), confirm() and the like stop the page, so they are shown as a screen of their own."""
+        kind, said = page.dialog["type"], page.dialog["message"]
+        if kind == "beforeunload":
+            buttons = [("Leave and discard changes", True), ("Stay on the page", False)]
+        else:  # the message is part of the button's name, so that "OK" to a risky question gets asked about
+            buttons = [("OK" if kind == "alert" else f"OK: {said[:80]}", True)] + ([] if kind == "alert" else [("Cancel", False)])
+        return {"url": page.dialog["url"], "title": "The page shows a message", "text": said, "marks": [
+            {"role": "button", "label": label, "value": "", "page": page.session, "accept": accept} for label, accept in buttons]}
+
+    def top(self, page):
+        while page.parent:
+            page = page.parent
+        return page
+
+    # Acting
+
+    def aim(self, mark):
+        """The point to press, in the tab's own coordinates."""
+        page = self.pages.get(mark["page"])
+        if page is None:
+            raise Gone("That part of the page has gone.")
+        spot = self.run(AIM.replace("INDEX", str(mark["index"])), page)
+        if spot.get("gone"):
+            raise ChromeError(f"'{mark['label']}' has gone.")
+        if spot["covered"]:
+            raise ChromeError(f"'{mark['label']}' is behind something else: {spot['covered']}")
+        x, y = spot["x"], spot["y"]
+        while page.parent:  # a frame from another site counts from its own corner
+            owner = self.send("DOM.getFrameOwner", page.parent.session, frameId=page.target)
+            corner = self.send("DOM.getBoxModel", page.parent.session, backendNodeId=owner["backendNodeId"])["model"]["content"]
+            x, y, page = x + corner[0], y + corner[1], page.parent
+        return page, x, y
+
+    def press(self, mark):
+        if "accept" in mark:
+            self.send("Page.handleJavaScriptDialog", mark["page"], accept=mark["accept"])
+            return
+        if mark.get("tab"):
+            self.send("Page.bringToFront", mark["page"])
+            self.current = mark["page"]
+            return
+        page, x, y = self.aim(mark)
+        for kind, buttons in (("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)):
+            self.send("Input.dispatchMouseEvent", page.session, stop_at_dialog=True, type=kind, x=x, y=y, button="none" if kind == "mouseMoved" else "left",
+                      buttons=buttons, clickCount=0 if kind == "mouseMoved" else 1)
+
+    def type(self, mark, text):
+        page = self.pages.get(mark["page"])
+        special = mark["role"] == "select" or mark.get("kind") in ("date", "time", "month", "week", "datetime-local", "color", "range")
+        if not special:
+            self.press(mark)
+        done = self.run(SET.replace("INDEX", str(mark["index"])).replace("TEXT", json.dumps(text)), page)
+        if isinstance(done, str):
+            raise ChromeError(done)
+        if not done:
+            self.send("Input.insertText", page.session, stop_at_dialog=True, text=text)
+
+    def enter(self):
+        for kind in ("keyDown", "keyUp"):
+            self.send("Input.dispatchKeyEvent", self.page.session, stop_at_dialog=True, type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13,
+                      **({"text": "\r"} if kind == "keyDown" else {}))
+
+    def open(self, url):
+        page = self.page
+        answer = self.send("Page.navigate", page.session, stop_at_dialog=True, url=url)
+        if answer.get("errorText") and answer["errorText"] != "net::ERR_ABORTED":  # aborted means that it became a download
+            raise ChromeError(f"{url} could not be opened ({answer['errorText'].removeprefix('net::ERR_').replace('_', ' ').lower()}).")
+
+    def move(self, direction):
+        page = self.page
+        if direction != "back":
+            self.run(MOVE.replace("WHERE", json.dumps(direction)), page)
+            return
+        history = self.send("Page.getNavigationHistory", page.session)
+        if not history["currentIndex"]:
+            raise ChromeError("There is no page before this one.")
+        self.send("Page.navigateToHistoryEntry", page.session, stop_at_dialog=True, entryId=history["entries"][history["currentIndex"] - 1]["id"])
+
+    def close(self):
+        link, self.link = self.link, None
+        if link:
+            link.close()
