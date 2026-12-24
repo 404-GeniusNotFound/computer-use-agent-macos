@@ -33,7 +33,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice_agent as v1  # noqa: E402
@@ -60,6 +60,38 @@ LINK_THAT_ACTS = {"logout", "signout", "log-out", "sign-out", "delete", "remove"
 SECRET_FIELD = re.compile(
     r"pass(word|code|phrase)|\bpin\b(?! ?code)|\botp\b|one[- ]time (code|password)|verification code|security code|\bcv[vc]\d?\b|card number", re.I)
 MORE_BLOCKED_APPS = re.compile(r"kitty|ghostty|alacritty|wezterm|\bhyper\b|\btabby\b", re.I)
+
+# On a long page, version 1 only ever read the first 3,000 characters. This reads on from what is in view.
+READ_PAGE = v1.READ_PAGE.replace("document.body.innerText.slice(0, 3000)", """(() => {
+    const all = document.body.innerText;
+    if (all.length <= 3000) return all;
+    const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let out = '', started = false, node;
+    while (out.length < 3000 && (node = nodes.nextNode())) {
+      const parent = node.parentElement;
+      if (!node.data.trim() || !parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
+      const r = parent.getBoundingClientRect();
+      if (!r.width || !r.height || !started && r.bottom <= 0) continue;
+      if (parent.checkVisibility && !parent.checkVisibility({visibilityProperty: true})) continue;
+      started = true;
+      out += (getComputedStyle(parent).display.startsWith('inline') ? '' : '\\n') + node.data.replace(/\\s+/g, ' ');
+    }
+    return out.trim() + '\\n(' + (node ? 'Part of a long page. Scroll for more.' : 'The end of a long page.') + ')';
+  })()""").replace("title: document.title,", """title: document.title,
+    busy: document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].some(e => e.getClientRects().length),""")
+# Scrolls the part of the page that can scroll, which in a chat or a mailbox is not the page itself.
+MOVE = """(() => {
+  let part = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  while (part && !(part.scrollHeight > part.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(part).overflowY))) part = part.parentElement;
+  part = part || document.scrollingElement;
+  const far = {down: part.scrollTop + part.clientHeight * 0.8, up: part.scrollTop - part.clientHeight * 0.8, top: 0, bottom: part.scrollHeight};
+  part.scrollTo({top: far[WHERE], behavior: 'instant'});
+})()"""
+SITES = {"youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "google": "https://www.google.com", "whatsapp": "https://web.whatsapp.com",
+         "google maps": "https://www.google.com/maps", "google calendar": "https://calendar.google.com", "google drive": "https://drive.google.com",
+         "github": "https://github.com", "linkedin": "https://www.linkedin.com", "wikipedia": "https://www.wikipedia.org"}
+SEARCHES = {"youtube": "https://www.youtube.com/results?search_query=", "wikipedia": "https://en.wikipedia.org/w/index.php?search=",
+            "google maps": "https://www.google.com/maps/search/", "github": "https://github.com/search?q=", "google": "https://www.google.com/search?q="}
 
 RULES = """You control a Mac for the person speaking, using only the tools of the "mac" MCP server.
 
@@ -102,7 +134,8 @@ TOOLS = [
              "type": "object", "required": ["action"], "additionalProperties": False, "properties": {
                  "action": {"type": "string", "enum": ["press", "type", "enter", "scroll"]}, "mark": NUMBER, "text": TEXT}}}),
     tool("enter", "Press Return in the field you just typed in. Websites only."),
-    tool("scroll", "Show more of a web page."),
+    tool("scroll", "Move a web page, or the list in the middle of it. Down unless you say otherwise.", direction={"type": "string", "enum": ["down", "up", "top", "bottom"]}),
+    tool("back", "Go back to the page before this one. Websites only."),
     tool("tell", "Say one short sentence to the person and carry on working.", ["say"], say=TEXT),
     tool("finish", "End the task. Accepted only if the evidence is on the screen now.", ["say"], say=TEXT, evidence=TEXT),
     tool("give_up", "End the task because it can't be done.", ["say"], say=TEXT),
@@ -255,7 +288,7 @@ class Tools(v1.Tools):
         """macOS gives no reason when an app may not be read: the call fails, or the app seems to have no controls."""
         problem = seen = None
         try:
-            seen = super().look()
+            seen = self.look_at_page() if self.surface == "web" else super().look()
         except ToolError as error:
             problem = error
         if self.surface == "app" and (problem or not seen["marks"]) and may_control(self.app) is False:
@@ -264,11 +297,36 @@ class Tools(v1.Tools):
             raise problem
         return seen
 
+    def look_at_page(self):
+        raw = self.browser("eval_js", code=READ_PAGE)
+        start, end = raw.find("{"), raw.rfind("}")
+        if start < 0:
+            raise ToolError("The page could not be read.")
+        seen = json.loads(raw[start:end + 1])
+        for number, mark in enumerate(seen["marks"], 1):
+            mark["mark"] = number
+        return seen
+
+    def move(self, direction):
+        self.browser("eval_js", code="history.back()" if direction == "back" else MOVE.replace("WHERE", json.dumps(direction)))
+
+    def warm(self):
+        """Start the tools now, so that the first step does not have to wait for them. It opens nothing."""
+        try:
+            self.call("browser_actuate", action="eval_js", code="1", port=v1.CHROME_PORT, mock=False)
+        except ToolError:
+            pass  # Chrome is not open yet, which is fine
+
     def interrupt(self):
         """End a call that is running. The next call starts the tools again."""
         process = self.process
         if self.lock.locked() and process and process.poll() is None:
             process.kill()
+
+
+def state(seen):
+    """What counts as a change: another address, or anything else on the screen."""
+    return seen["url"], v1.screen_text(seen)
 
 
 class Refused(Exception):
@@ -283,13 +341,14 @@ class Task:
         self.screens, self.number, self.seen = {}, agent.screen_number, None  # numbers go on across follow-ups, so an old one never fits a new screen
         self.last_typed, self.calls, self.acted, self.failures = None, 0, 0, 0
         self.result = None  # (worked, message) once the task has ended
+        self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
         try:
             seen = agent.tools.look()
         except ToolError:  # what the last task used has been closed since
             agent.tools.surface = None
             seen = agent.tools.look()
-        self.first = self.show(seen)
+        self.show(seen)
 
     def show(self, seen):
         """Remember a screen and describe it for Gemini."""
@@ -301,7 +360,8 @@ class Task:
                              for m in seen["marks"])
         body = f"{seen['title']} {seen['url']}\n\nCONTROLS:\n{controls or 'none'}\n\nTEXT:\n{seen['text']}"
         body = body.replace("<<<", "< < <").replace(">>>", "> > >")  # a page can't pretend that its part has ended
-        return f"<<<SCREEN {self.number}\n{body}\nSCREEN>>>"
+        self.screen_now = f"<<<SCREEN {self.number}\n{body}\nSCREEN>>>"
+        return self.screen_now
 
     def check_stop(self):
         if self.closed:  # by a stop or a time limit. A new task may have begun, so the agent's own stop flag is not enough
@@ -321,6 +381,7 @@ class Task:
     def call(self, name, arguments):
         """Carry out one tool call. Returns (text for Gemini, whether it is an error)."""
         with self.lock:  # one step at a time, even if Gemini asks for several at once
+            began, asked = time.time(), self.agent.asking_seconds
             try:
                 self.check_stop()
                 if self.result:
@@ -344,6 +405,8 @@ class Task:
             except Exception as error:  # a fault in a check must block the step, not let it through
                 self.agent.log(f"[agent] {name} failed: {error}")
                 return self.own_words(str(self.failed(f"{name} failed: {error}", "I tried three times and it didn't work."))), True
+            finally:
+                self.busy_seconds += time.time() - began - (self.agent.asking_seconds - asked)
 
     @staticmethod
     def own_words(text):
@@ -369,8 +432,8 @@ class Task:
             return self.several(given.get("screen"), given.get("steps"))
         if name == "type":
             step = self.step(name, given.get("screen"), mark=given.get("mark"), text=given.get("text"))
-        elif name in ("open_app", "open_url", "enter", "scroll"):
-            step = self.step(name, None, app=given.get("app"), url=given.get("url"))
+        elif name in ("open_app", "open_url", "enter", "scroll", "back"):
+            step = self.step(name, None, app=given.get("app"), url=given.get("url"), direction=given.get("direction"))
         else:
             raise Refused(f"There is no tool called {name}.")
         return self.take(step)
@@ -381,16 +444,24 @@ class Task:
         if screen is not None or action in ("press", "type"):
             chosen_from = self.screens.get(screen)
             if chosen_from is None:
-                raise Refused(f"Screen {screen} is not a recent one. The newest is {self.number}.")
+                raise Refused(f"Screen {screen} is not a recent one. This is the newest.\n{self.fresh()}")
+        direction = "back" if action == "back" else fields.pop("direction", None) or "down"
+        if direction not in ("down", "up", "top", "bottom", "back"):
+            raise Refused(f"There is no direction called {direction}.")
         try:
-            step = v1.check_step({"action": action, **fields}, chosen_from)
+            step = v1.check_step({"action": "scroll" if action == "back" else action, **fields}, chosen_from)
         except ValueError as error:
-            raise self.failed(f"Not done: {error}.", "I couldn't work out the next step.") from None
+            raise self.failed(f"Not done: {error}.\n{self.fresh()}", "I couldn't work out the next step.") from None
+        step["direction"] = direction
         if step["target"] and chosen_from is not self.seen:
             label, step["target"] = step["target"]["label"], v1.same_control(step["target"], self.seen)
             if step["target"] is None:
-                raise Refused(f"'{label}' is no longer there. Read screen {self.number}, the newest one.")
+                raise Refused(f"'{label}' is no longer there. This is the newest screen.\n{self.fresh()}")
         return step
+
+    def fresh(self):
+        """The screen as it is now, sent along with a refusal so that Gemini doesn't have to ask for it."""
+        return self.show(self.agent.tools.look())
 
     def take(self, step):
         """Refuse, ask, act, and look again, in that order."""
@@ -419,7 +490,9 @@ class Task:
                     raise Refused(f"The screen changed before '{approved['label']}' could be pressed.\n{self.show(self.seen)}")
         self.check_stop()
 
-        before = v1.screen_text(self.seen)
+        before = state(self.seen)
+        if step["action"] == "type" and v1.plain(step["target"]["value"]) == v1.plain(step["text"]):
+            return f"The field already says that.\n{self.show(self.seen)}"
         self.agent.take(step, step["target"])
         self.acted += 1
         if step["action"] == "type":
@@ -431,11 +504,15 @@ class Task:
             self.last_typed["label"] = ""  # the cursor may be in another field now, so Return has to ask
         elif step["action"] != "scroll":
             self.last_typed = None  # sent, or left behind
-        after = self.agent.look_settled()
-        if v1.screen_text(after) != before:
+        leaves = step["action"] == "enter" or step["direction"] == "back" or step["target"] and step["target"]["role"] in ("a", "link")
+        after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves else None)
+        if state(after) != before:
             self.failures = 0
+            field = v1.same_control(step["target"], after) if step["action"] == "type" else None
+            if field and v1.plain(step["text"]) not in v1.plain(field["value"]):  # cut short, reformatted, or typed somewhere else
+                return f"The screen changed, but the field does not show that text. Check it.\n{self.show(after)}"
             return f"Done, and the screen changed.\n{self.show(after)}"
-        if step["action"] == "open_app":
+        if step["action"] == "open_app" or step["action"] == "open_url" and after["url"].rstrip("/") == step["url"].rstrip("/"):
             return f"Done. It was already open.\n{self.show(after)}"
         shown = self.show(after)
         raise self.failed(f"Nothing changed on the screen. Try another way.\n{shown}", "I tried three times and nothing changed.")
@@ -459,8 +536,10 @@ class Task:
 
     def finish(self, say, evidence):
         proof = v1.plain(evidence)
-        if self.acted:
-            self.seen = self.agent.look_settled()  # judge the screen as it is, not as it was
+        if self.acted:  # judge the screen as it is, not as it was
+            last, self.seen = v1.screen_text(self.seen), self.agent.tools.look()
+            if v1.screen_text(self.seen) != last or proof not in last:  # it is still changing, or the proof may be on its way
+                self.seen = self.agent.look_settled()
         if not self.acted or (proof and proof in v1.screen_text(self.seen)):
             return self.end(True, say or "Done.")
         raise self.failed(f"Not accepted: those words are not on the screen.\n{self.show(self.seen)}",
@@ -704,8 +783,9 @@ The tools of the "{SERVER}" server:
 class AgentV2(v1.VoiceAgent):
     """Same questions, same stop button and same Mac tools as version 1. Only who runs the loop has changed."""
 
-    def __init__(self, say, ask, tools=None, brain=None, log=print, settle=0.35):
+    def __init__(self, say, ask, tools=None, brain=None, log=print, settle=0.15):
         self.task = None
+        self.asking_seconds = 0.0  # spent waiting for the person to answer
         self.acted = 0  # steps carried out in the latest task
         self.notes = queue.Queue()  # what the person said while a task was running
         self.screen_number = 0
@@ -726,7 +806,7 @@ class AgentV2(v1.VoiceAgent):
         while not self.answers.empty():
             self.answers.get()
         self.check_stop()  # after emptying, so that a stop pressed just now is not lost
-        self.waiting = True
+        self.waiting, began = True, time.time()
         try:
             self.ask(question)
             answer = self.answers.get(timeout=v1.ANSWER_SECONDS)
@@ -734,9 +814,49 @@ class AgentV2(v1.VoiceAgent):
             answer = ""
         finally:
             self.waiting = False
+            self.asking_seconds += time.time() - began
         self.check_stop()
         self.log(f"[agent] asked: {question} answer: {answer!r}")
         return answer
+
+    def warm(self):
+        """Get ready before the first task: the tools, and Antigravity if it can be used."""
+        if hasattr(self.tools, "warm"):
+            self.tools.warm()
+        try:
+            self.brain.start()
+        except (OSError, RuntimeError):
+            pass
+
+    def look_settled(self, before=None, patience=None):
+        """Read the screen until it holds still. Quick when something has changed and stopped changing, patient when nothing has yet.
+        Version 1 always waited for two readings a third of a second apart, which was most of the time that a step took."""
+        patience = 6 * self.settle if patience is None or not self.settle else patience
+        began, longest = time.time(), max(5, patience + 1) if self.settle else 0.2
+        seen = now = since = problem = None
+        while True:
+            time.sleep(self.settle / 4)
+            self.check_stop()
+            try:
+                seen = self.tools.look()
+                same, now = now == state(seen), state(seen)
+                if not same:
+                    since = time.time()
+                waited = time.time() - began
+                still = same and time.time() - since >= self.settle and (seen["marks"] or seen["text"])
+                if still and (before is None or now != before or waited >= patience) and not (seen.get("busy") and waited < 3):
+                    return seen
+            except ToolError as error:
+                problem, now = error, None
+            if time.time() - began > longest:
+                if seen is None or isinstance(problem, NotAllowed):
+                    raise problem
+                return seen
+
+    def take(self, step, target):
+        if step["action"] == "scroll" and self.tools.surface == "web":
+            return self.tools.move(step["direction"])
+        return super().take(step, target)
 
     # Talking to it while it works
 
@@ -799,14 +919,25 @@ class AgentV2(v1.VoiceAgent):
         It goes through the same checks, so "press Send" still asks first."""
         words = re.sub(r"^please | please$|[.!]$", "", " ".join(request.split()), flags=re.I)
         call = done = None
+        web = self.tools.surface == "web"
+        apps = {a.casefold(): a for a in v1.installed_apps().split(", ") if a}
         if found := re.fullmatch(r"(?:go to|open) (?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?)", words, re.I):
             call, done = ("open_url", {"url": f"https://{found[1]}"}), "It's open."
-        elif found := re.fullmatch(r"(?:open|launch|start|switch to) (?:the )?(.+?)(?: app)?", words, re.I):
-            app = next((a for a in v1.installed_apps().split(", ") if a and a.casefold() == found[1].casefold()), None)
-            if app:
-                call, done = ("open_app", {"app": app}), f"{app} is open."
-        elif re.fullmatch(r"scroll(?: down)?(?: a bit| more)?", words, re.I) and self.tools.surface == "web":
-            call, done = ("scroll", {}), "Okay."
+        elif found := re.fullmatch(r"(?:open|launch|start|switch to|go to) (?:the )?(.+?)(?: app)?", words, re.I):
+            name = found[1].casefold()
+            if name in apps:
+                call, done = ("open_app", {"app": apps[name]}), f"{apps[name]} is open."
+            elif name in SITES:
+                call, done = ("open_url", {"url": SITES[name]}), f"{found[1]} is open."
+        elif found := re.fullmatch(rf"search (?:(?:on |in )?({'|'.join(SEARCHES)}|the web|online) )?for (.+?)(?: on ({'|'.join(SEARCHES)}))?", words, re.I):
+            # Without a place named, it may mean the page that is open, so Gemini decides.
+            place = (found[1] or found[3] or "").casefold()
+            if place and not re.search(r"\b(and|then)\b", found[2]):
+                call, done = ("open_url", {"url": SEARCHES.get(place, SEARCHES["google"]) + quote(found[2])}), "Here are the results."
+        elif web and (found := re.fullmatch(r"scroll(?: back)?(?: (down|up))?(?: (?:to )?(?:the )?(top|bottom))?(?: a bit| more)?", words, re.I)):
+            call, done = ("scroll", {"direction": (found[2] or found[1] or "down").lower()}), "Okay."
+        elif web and re.fullmatch(r"go back(?: a page)?|back", words, re.I):
+            call, done = ("back", {}), "Okay."
         elif found := re.fullmatch(r"(?:click|press|tap)(?: on)? (?:the )?(.+?)(?: button| link)?", words, re.I):
             same = [m for m in task.seen["marks"] if v1.plain(m["label"]) == v1.plain(found[1])]
             if len(same) == 1:
@@ -821,18 +952,39 @@ class AgentV2(v1.VoiceAgent):
             return task.result
         return (False, "I tried, but nothing changed on the screen.") if wrong else (True, done)
 
+    def head_start(self, request, task):
+        """Open the app that the request names before Gemini is asked. It saves a whole turn, because Gemini would do that first."""
+        words = " ".join(request.split()).rstrip(".!?")
+        apps = sorted((a for a in v1.installed_apps().split(", ") if a), key=len, reverse=True)
+        if not apps or re.match(r"(how|why|don'?t|do not|never)\b", words, re.I):
+            return ""
+        names = "|".join(map(re.escape, apps))
+        found = (re.match(rf"(?:please )?(?:open|launch|start|switch to|go to) (?:the )?({names})(?: app)?(?:,| and| then)\s", words, re.I)
+                 or re.match(rf"(?:in|on|using) (?:the )?({names})(?: app)?,?\s", words, re.I) or re.search(rf"\b(?:in|using) (?:the )?({names})(?: app)?$", words, re.I))
+        if not found:
+            return ""
+        app = next(a for a in apps if a.casefold() == found[1].casefold())
+        _, wrong = task.call("open_app", {"app": app})
+        self.check_stop()
+        task.failures = 0
+        return "" if wrong else f"{app} is already open.\n"
+
     def run(self, request):
         self.heard()  # drop anything said after the last task ended
         self.acted = 0
         self.continue_or_start_again()
         task = self.task = Task(self)
+        started, asked = time.time(), self.asking_seconds
         reminders, recovered, deadline, alive = 0, False, time.time() + TASK_SECONDS, time.time()
         try:
             if done := self.instant(request, task):
                 return done
+            ready = self.head_start(request, task)
+            if task.result:  # macOS keeps the app closed
+                return task.result
             self.turn_open = True
             self.tasks += 1
-            self.brain.send(f"{'A NEW REQUEST. ' if self.tasks > 1 else ''}THE PERSON SAID: {request}\n{self.heard()}\n{task.first}")
+            self.brain.send(f"{'A NEW REQUEST. ' if self.tasks > 1 else ''}THE PERSON SAID: {request}\n{self.heard()}{ready}\n{task.screen_now}")
             while task.result is None:
                 self.check_stop()
                 if time.time() > deadline:
@@ -875,6 +1027,8 @@ class AgentV2(v1.VoiceAgent):
             if self.waiting:
                 self.answers.put("stop")  # nobody needs the answer any more
             self.acted = task.acted
+            spent = time.time() - started - (self.asking_seconds - asked)
+            self.log(f"[agent] took {spent:.1f} s: {task.busy_seconds:.1f} s on the Mac, the rest waiting for Gemini. {task.calls} calls")
             self.last_end = time.time()
             self.task = None  # from here on, no tool call does anything
 

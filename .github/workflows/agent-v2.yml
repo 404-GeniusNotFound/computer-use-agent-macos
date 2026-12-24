@@ -42,3 +42,8 @@ jobs:
         if: always()
         timeout-minutes: 3
         run: python3 tests/mac_apps.py
+      - name: Work web pages in Chrome
+        if: always()
+        timeout-minutes: 3
+        env: {MAC_AGENT_HEADLESS: "1", MAC_AGENT_CHROME_PORT: "9444", MAC_AGENT_CHROME_PROFILE: "${{ runner.temp }}/chrome"}
+        run: python3 tests/mac_web.py

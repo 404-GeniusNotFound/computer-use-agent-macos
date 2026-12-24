@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Version 2 working real web pages through its own checks, the real tools and a real Chrome. The steps are scripted, so Gemini is not needed.
+It prints how long each step took.
+
+    MAC_AGENT_HEADLESS=1 MAC_AGENT_CHROME_PROFILE=$(mktemp -d) MAC_AGENT_CHROME_PORT=9444 python3 tests/mac_web.py
+"""
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
+import agent_v2  # noqa: E402
+
+START = "<!doctype html><meta charset=utf-8><title>Test</title>"
+PAGES = {
+    "/slow": START + """<button onclick="s.textContent='Loading';s.setAttribute('aria-busy','true');
+        setTimeout(()=>{s.textContent='Price: 40';s.removeAttribute('aria-busy')},900)">Show price</button><p id=s></p>""",
+    "/long": START + "<a href=/slow>Next page</a>" + "".join(f"<p>Paragraph number {n} of a very long page.</p>" for n in range(400)),
+    "/chat": START + "<h1>Chat</h1><div style='height:300px;overflow-y:auto'>" + "".join(f"<button style='display:block'>Message {n}</button>" for n in range(60)) + "</div>",
+    "/short": START + """<input aria-label=Code maxlength=3><button onclick="void 0">Dead</button>""",
+}
+
+
+class Site(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/slow":
+            time.sleep(1.2)  # the old page stays up meanwhile, and must not be taken for the new one
+        self.send_response(200 if self.path in PAGES else 404)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(PAGES.get(self.path, "").encode())
+
+    def log_message(self, *_):
+        pass
+
+
+class NoBrain:
+    def start(self):
+        pass
+
+    close = start
+
+
+def main():
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{site.server_port}"
+    agent = agent_v2.AgentV2(say=print, ask=lambda question: agent.answer("yes"), brain=NoBrain(), log=lambda line: None)
+    problems = []
+
+    def step(name, expected, wrong=False, **given):
+        began = time.time()
+        text, failed = task.call(name, given)
+        good = expected in text and failed == wrong
+        print(f"{'ok ' if good else 'BAD'} {time.time() - began:5.2f} s  {name} {given}")
+        if not good:
+            problems.append(name)
+            print(text[:1500])
+
+    def number(label):
+        return next(m["mark"] for m in task.seen["marks"] if m["label"] == label)
+
+    try:
+        began = time.time()
+        agent.warm()
+        print(f"    {time.time() - began:5.2f} s  getting ready")
+        task = agent_v2.Task(agent)
+        step("open_url", "Paragraph number 0", url=f"{base}/long")
+        step("scroll", "Paragraph number 399", direction="bottom")
+        step("scroll", "Paragraph number 0 ", direction="top")
+        step("press", "Show price", screen=task.number, marks=[number("Next page")])
+        step("press", "Price: 40", screen=task.number, marks=[number("Show price")])
+        step("back", "Paragraph number")
+        step("open_url", "Message 0", url=f"{base}/chat")
+        step("scroll", "Message 59", direction="bottom")
+        step("open_url", "Dead", url=f"{base}/short")
+        step("type", "does not show that text", screen=task.number, mark=number("Code"), text="12345")
+        step("press", "Nothing changed", wrong=True, screen=task.number, marks=[number("Dead")])
+        step("press", "This is the newest", wrong=True, screen=1, marks=[1])
+        step("finish", "ended", say="Done.", evidence="Dead")
+    finally:
+        agent.close()
+        subprocess.run(["pkill", "-f", "--", f"--user-data-dir={agent_v2.v1.CHROME_PROFILE}"], check=False)
+    sys.exit(f"Failed: {problems}" if problems else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1866,7 +1866,7 @@ class ChromeBridgeDaemon:
                 return None
             self.voice_agent = agent
             if agent.brain.available():
-                threading.Thread(target=agent.brain.start, daemon=True).start()  # warm Gemini up for the first task
+                threading.Thread(target=getattr(agent, "warm", agent.brain.start), daemon=True).start()  # warm Gemini up for the first task
         if needs_gemini and not self.voice_agent.brain.available():
             return None
         return self.voice_agent

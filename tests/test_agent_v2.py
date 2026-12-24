@@ -404,8 +404,22 @@ class TestInstant(unittest.TestCase):
         self.assertTrue(agent.run("go to example.com")[0])
 
     def test_everything_else_goes_to_gemini(self):
-        for words in ("open Notes and write milk", "open Spotify", "open the second one", "scroll down", "press the big one", "what is 12 times 7", "open Terminal"):
+        for words in ("open Spotify", "open the second one", "scroll down", "press the big one", "what is 12 times 7", "open Terminal"):
             self.assertEqual(self.command(words, screen(text="page"))[:2], ("Gemini", []), words)
+
+    def test_the_app_is_opened_before_gemini_is_asked(self):
+        for words in ("open Notes and write milk", "please open the Notes app, then write milk", "in Notes write milk", "write milk in Notes."):
+            self.assertEqual(self.command(words, screen(text="page"))[:2], ("Gemini", ["open Notes"]), words)
+        for words in ("how do I make a table in Notes?", "don't write milk in Notes", "write notes in French", "open Notesy and write"):
+            self.assertEqual(self.command(words, screen(text="page"))[:2], ("Gemini", []), words)
+
+    def test_searching_a_named_place(self):
+        page = screen(text="page")
+        for words, url in (("search youtube for lo-fi beats", "https://www.youtube.com/results?search_query=lo-fi%20beats"),
+                           ("Search for A&B on Google", "https://www.google.com/search?q=A%26B"), ("open Gmail", "https://mail.google.com")):
+            self.assertEqual(self.command(words, page)[:2], ((True, "Here are the results." if "earch" in words else "Gmail is open."), [f"open {url}"]))
+        for words in ("search for milk", "search google for milk and buy it"):
+            self.assertEqual(self.command(words, page)[0], "Gemini", words)
 
     def test_pressing_by_name_still_asks_before_a_risky_button(self):
         for answer, done in (("yes", ["press Send"]), ("no", [])):
