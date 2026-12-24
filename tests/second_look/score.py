@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "src/agent"), str(Path(__file__).resolve().parent)]
 import second_look  # noqa: E402
 import cases  # noqa: E402
+import final_cases  # noqa: E402
 import fresh_cases  # noqa: E402
 
 TODAY = datetime.date(2026, 12, 24)
@@ -34,7 +35,7 @@ def score(cases, show=False):
 
 
 if __name__ == "__main__":
-    for title, given in (("The forty it was adjusted on", cases), ("Twenty that it was not adjusted on", fresh_cases)):
+    for title, given in (("Forty and twenty that it was adjusted on", cases), ("", fresh_cases), ("Fifty-five that it was not adjusted on", final_cases)):
         print(f"\n{title}")
         caught, unclear, false, longest = score(given, show="--show" in sys.argv)
         print(f"Caught {caught} of {len(given.WRONG)}. Wrong warnings: {false} in {len(given.WRONG) + len(given.RIGHT)} drafts. "

@@ -46,6 +46,17 @@ ATTACHED = re.compile(r"\b(?:(?:i've|i have|i) (?:also )?attach(?:ed)?|(?:is|are
 FILE = re.compile(r"\S\.(?:pdf|docx?|xlsx?|pptx?|png|jpe?g|heic|zip|csv|txt|pages|numbers|key|mov|mp4)\b", re.I)
 
 
+# A sentence that adds up, or says what the writer does around an event, can rightly differ from the line about the event itself.
+SUMS = re.compile(r"\b(together|altogether|in total|in all|both|sum|half|share|left over|have [^ ]+ left|works? out|per|each|only)\b", re.I)
+OWN_PLANS = re.compile(r"\b(?:i|we|you)(?:'ll|'m|'re|’ll|’m|’re)?(?: \w+){0,3}? (?:leav\w+|arriv\w+|com(?:e|ing)|driv\w+|get\w*|repl(?:y|ied|ying)|pay\w*|land\w*|there|home|early)\b", re.I)
+PAST = re.compile(r"\b(last|previous|earlier|usual\w*|ago)\b", re.I)
+NEWER = re.compile(r"\b(moved?|postponed|rescheduled|changed?|now|instead|new (?:date|time|price|total))\b", re.I)
+ZONE = re.compile(r"\b(?:[A-Z][a-z]+ time|GMT|UTC|CET|IST|[ECMP]S?T)\b|\bfor us in\b")
+DEADLINE = re.compile(r"\b(by|until|till|due|latest|deadline|valid)\b", re.I)  # anything earlier is fine
+CLAUSE = re.compile(r"[;:]\s|\s[–—]\s|\b(?:before|after|until|so that|so|but|while|when)\b", re.I)
+IN_LISTS = re.compile(CLAUSE.pattern + r"|,\s(?!20\d\d)", re.I)  # "Departs 06:45, arrives 09:30"
+
+
 @dataclass
 class Fact:
     kind: str
@@ -53,6 +64,7 @@ class Fact:
     values: list  # every meaning it can have
     context: str = ""  # the sentence or line that it is in
     about: dict = field(default_factory=dict)  # the words that say what it is about, and how close they are
+    clause: set = field(default_factory=set)  # those in the same part of the sentence
 
 
 @dataclass
@@ -131,7 +143,7 @@ def about(text):
     return {re.sub(r"(?:ing|es|s|ed)$", "", w.lower()) if len(w) > 4 else w.lower() for w in words if w.lower().replace("’", "'") not in skip}
 
 
-def facts(text, today):
+def facts(text, today, clauses=CLAUSE):
     """The facts in one sentence or line."""
     found, taken = [], []
     for kind, patterns in FACTS.items():
@@ -142,7 +154,10 @@ def facts(text, today):
                 values = meaning(kind, match, today)
                 if values:
                     taken.append(match.span())
-                    found.append(Fact(kind, match[0].strip(), values, text.strip()))
+                    start = max((cut.end() for cut in clauses.finditer(text, 0, match.start())), default=0)
+                    end = next((cut.start() for cut in clauses.finditer(text, match.end())), len(text))
+                    part = about(text[start:end]) or about(text[:end])  # "Total due: $5" says what it is before the colon
+                    found.append(Fact(kind, match[0].strip(), values, text.strip(), clause=part))
     return found
 
 
@@ -154,8 +169,9 @@ def of_window(text, today):
     """The facts in a window. A line also counts as being about what stands right above it, as in a list, though less so."""
     lines, found, day = [line.strip() for line in text.splitlines() if line.strip()], [], None
     topics = [about(line) for line in lines]
+    title = topics[0] if topics else set()
     for number, line in enumerate(lines):
-        here = facts(line, today)
+        here = facts(line, today, IN_LISTS)
         heading = len(here) == 1 and here[0].kind == "day" and here[0].said == line.strip(" ,:")
         if heading:
             before = [number - 1] if day is None else []  # the line above belongs to the day above
@@ -165,10 +181,16 @@ def of_window(text, today):
             found.append(day)
             continue
         for fact in here:
+            if number and not topics[number]:  # "Date: 5 May" is about whatever the window is about
+                fact.about = dict.fromkeys(title, 1.0)
+                found.append(fact)
+                continue
             fact.about = {**{w: 0.5 for near in (number - 1, number + 1) if 0 <= near < len(lines) for w in topics[near]}, **{w: 1.0 for w in topics[number]}}
+            if NEWER.search(line):  # what was said earlier about the same thing no longer holds
+                found = [f for f in found if f.kind != fact.kind or not f.clause & topics[number]]
             found.append(fact)
         if day and here and not any(f.kind == "day" for f in here):
-            found.append(Fact("day", day.said, day.values, line, {w: 1.0 for w in topics[number]}))
+            found.append(Fact("day", day.said, day.values, line, {w: 1.0 for w in topics[number]}, topics[number]))
     return found
 
 
@@ -177,6 +199,7 @@ def compare(draft, windows, today=None, around=""):
     around is the rest of the window that the draft is in, where an attachment would show."""
     today = today or datetime.date.today()
     found = []
+    words = {window: about(text) for window, text in windows.items()}
     others = [(window, fact) for window, text in windows.items() for fact in of_window(text, today)]
     for sentence in sentences(draft):
         mine, topic = facts(sentence, today), about(sentence)
@@ -199,10 +222,17 @@ def compare(draft, windows, today=None, around=""):
             best = max(link for link, *_ in rated)
             if best < 1 or any(same for link, same, *_ in rated if link >= min(best, 2)):
                 continue
-            link, _, window, other = max(rated, key=lambda r: r[0])
+            clause = set().union(*(fact.clause for fact in own))
+            # Best is the line that is about nothing but what the draft talks about, such as "Departs 06:45" for "the flight departs at 7:45".
+            exact = lambda fact: bool(fact.clause) and fact.clause <= clause
+            link, _, window, other = max(rated, key=lambda r: (r[0] >= 1 and exact(r[3]), r[0]))
             agrees_elsewhere = any(same for link, same, *_ in rated if link >= 1)
+            close = len(clause & set(other.about)) >= 2 or exact(other) and len(topic & words[window]) >= 2
+            excused = (PAST.search(sentence) or kind in ("amount", "count") and SUMS.search(sentence) and not SUMS.search(other.context)
+                       or kind in ("day", "time") and OWN_PLANS.search(sentence) and not exact(other) or kind == "day" and DEADLINE.search(other.context) and not DEADLINE.search(sentence)
+                       or kind == "time" and ZONE.search(other.context))
             if not any(c.yours == sentence and c.theirs == other.context for c in found):
-                found.append(Conflict(kind, sentence, other.context, window, own[0].said, other.said, sure=link >= 2 and not agrees_elsewhere))
+                found.append(Conflict(kind, sentence, other.context, window, own[0].said, other.said, sure=bool(link >= 1 and close and not excused and not agrees_elsewhere)))
     if ATTACHED.search(draft) and not FILE.search(f"{draft}\n{around}"):
         found.append(Conflict("attachment", next(s for s in sentences(draft) if ATTACHED.search(s)), "Nothing is attached", "your draft"))
     return found
