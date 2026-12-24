@@ -409,6 +409,11 @@ class Chrome:
                       **({"text": "\r"} if kind == "keyDown" else {}))
 
     def open(self, url):
+        if self.current not in self.pages:  # Chrome on a Mac goes on running after its last window was closed
+            self.send("Target.createTarget", url=url)
+            with self.news:
+                self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE)
+            return
         page = self.page
         answer = self.send("Page.navigate", page.session, stop_at_dialog=True, url=url)
         if answer.get("errorText") and answer["errorText"] != "net::ERR_ABORTED":  # aborted means that it became a download

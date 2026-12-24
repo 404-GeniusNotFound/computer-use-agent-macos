@@ -17,13 +17,28 @@ from cases import INVOICE  # noqa: E402
 DRAFT = "Hello, we will pay the total due of $1,247.40 for the brochures this week."
 
 
+def small_pdf(lines):
+    """One page with these lines of text."""
+    shown = " ".join(f"({line}) Tj 0 -20 Td" for line in lines)
+    parts = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    stream = f"BT /F1 12 Tf 60 780 Td {shown} ET"
+    parts.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    out, places = b"%PDF-1.4\n", []
+    for number, part in enumerate(parts, 1):
+        places.append(len(out))
+        out += f"{number} 0 obj\n{part}\nendobj\n".encode()
+    table = "".join(f"{place:010d} 00000 n \n" for place in places)
+    return out + f"xref\n0 {len(parts) + 1}\n0000000000 65535 f \n{table}trailer\n<< /Size {len(parts) + 1} /Root 1 0 R >>\nstartxref\n{len(out)}\n%%EOF\n".encode()
+
+
 def main():
     folder = Path(tempfile.mkdtemp())
-    text, pdf, page, draft = folder / "invoice.txt", folder / "invoice.pdf", folder / "invoice.html", folder / "draft.txt"
-    text.write_text(INVOICE)
+    pdf, page, draft = folder / "invoice.pdf", folder / "invoice.html", folder / "draft.txt"
     page.write_text("<!doctype html><title>Invoice</title>" + "".join(f"<p>{line}</p>" for line in INVOICE.splitlines()))
     draft.write_text("Hello,")
-    pdf.write_bytes(subprocess.run(["cupsfilter", str(text)], capture_output=True).stdout)
+    pdf.write_bytes(small_pdf(INVOICE.splitlines()))
     found = {}
     for app, file in (("Preview", pdf), ("Safari", page)):
         subprocess.run(["open", "-a", app, str(file)], check=False)
@@ -37,10 +52,11 @@ def main():
             began = time.time()
             seen = windows.read(app)
             print(f"{app}: {len(seen)} texts in {time.time() - began:.2f} s, total found: {any('1,274.40' in t for _, t in seen)}")
-            print("   ", [t[:60] for _, t in seen][:12])
+            print("   ", [t[:60] for _, t in seen][:12], flush=True)
         watcher = watch.Watcher(windows, lambda conflict: found.setdefault(conflict.window, conflict))
         watcher.look()
-        subprocess.run(["osascript", "-e", f'tell application "TextEdit" to set text of front document to "{DRAFT}"'], check=True)
+        marks = windows.client.inspect_som(app_name="TextEdit", max_depth=40, max_elements=900)["marks"]
+        windows.client.set_value(next(m["mark_id"] for m in marks if m["role"] == "AXTextArea"), DRAFT)
         deadline = time.time() + 15
         typed = time.time()
         while not found and time.time() < deadline:

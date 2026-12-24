@@ -114,6 +114,10 @@ def main():
         step("press", "Kept", screen=task.number, marks=[number("Cancel")])
         step("finish", "ended", say="Done.", evidence="Kept")
 
+        chrome = agent.tools.chrome  # someone closes every tab, and the next page still opens
+        for tab in list(chrome.tabs()):
+            chrome.send("Target.closeTarget", targetId=tab.target)
+        chrome.current = None
         task = agent_v2.Task(agent)  # now something short, to save and repeat
         step("open_url", "Order", url=f"{base}/hard")
         step("type", "Coupon SAVE5", screen=task.number, mark=number("Coupon"), text="SAVE5")

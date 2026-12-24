@@ -66,7 +66,7 @@ jobs:
       - name: Second look finds a wrong total in a draft
         if: always()
         timeout-minutes: 3
-        run: python3 tests/mac_second_look.py
+        run: python3 -u tests/mac_second_look.py
       - name: The first-run check says what is missing
         if: always()
         timeout-minutes: 5
