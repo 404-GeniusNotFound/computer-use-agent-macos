@@ -25,12 +25,18 @@ jobs:
       - name: Phonon speaks and the open model writes it down
         run: uv run --no-project --python 3.12 tests/voice_loop.py
   mac:
-    runs-on: macos-latest
+    # GitHub often has no Apple silicon Mac free, so an Intel one runs the same checks.
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.machine }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_voice_agent.py tests/test_open_ears.py
       - name: Phonon speaks and the open model writes it down
+        if: matrix.machine == 'macos-latest'  # the speech packages are for Apple silicon
         run: uv run --no-project --python 3.12 tests/voice_loop.py
       - name: Build the voice panel
         run: bash bin/build_hud.sh
