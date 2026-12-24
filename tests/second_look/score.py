@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "src/agent"), str(Path(__file__).resolve().parent)]
 import second_look  # noqa: E402
 import cases  # noqa: E402
+import closing_cases  # noqa: E402
 import final_cases  # noqa: E402
 import fresh_cases  # noqa: E402
 import last_cases  # noqa: E402
@@ -36,7 +37,8 @@ def score(cases, show=False):
 
 
 if __name__ == "__main__":
-    for title, given in (("Forty, the first", cases), ("Twenty more", fresh_cases), ("Fifty-five more", final_cases), ("Forty-five that it was never adjusted to", last_cases)):
+    for title, given in (("Forty, the first", cases), ("Twenty more", fresh_cases), ("Fifty-five more", final_cases), ("Forty-five more", last_cases),
+                         ("Forty that it was never adjusted to", closing_cases)):
         print(f"\n{title}")
         caught, unclear, false, longest = score(given, show="--show" in sys.argv)
         print(f"Caught {caught} of {len(given.WRONG)}. Wrong warnings: {false} in {len(given.WRONG) + len(given.RIGHT)} drafts. "

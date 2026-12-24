@@ -137,6 +137,28 @@ def agree(kind, mine, theirs):
     return None if not pairs else any(a == b for a, b in pairs)
 
 
+def one_slip(mine, theirs):
+    """Whether two numbers differ the way typing goes wrong: one digit, or two digits swapped."""
+    a, b = str(mine), str(theirs)
+    wrong = [n for n in range(len(a)) if a[n] != b[n]] if len(a) == len(b) and len(a) > 1 else []
+    return len(wrong) == 1 or len(wrong) == 2 and wrong[1] == wrong[0] + 1 and a[wrong[0]] == b[wrong[1]] and a[wrong[1]] == b[wrong[0]]
+
+
+def looks_like_a_slip(kind, mine, theirs):
+    """People often write another number on purpose: a share, a second trip, the day before. A slip leaves a value that is almost the same."""
+    if kind == "day":
+        for date, _ in mine:
+            for other, _ in theirs:
+                if date and other and (date.day == other.day or date.month == other.month and abs((date - other).days) in (7, 10)):
+                    return True  # the wrong month, a week off, or the wrong first digit
+        return False
+    if kind == "time":
+        return any(a != b and (a % 60 == b % 60 and abs(a - b) == 60 or a // 60 == b // 60 and abs(a - b) >= 20 and one_slip(f"{a % 60:02}", f"{b % 60:02}")) for a in mine for b in theirs)
+    if kind == "amount":
+        return any(a[0] == b[0] and one_slip(round(a[1] * 100), round(b[1] * 100)) and (a[1] >= 100 or sorted(str(a[1])) == sorted(str(b[1]))) for a in mine for b in theirs)
+    return any(a[0] == b[0] and one_slip(a[1], b[1]) for a in mine for b in theirs)
+
+
 def about(text):
     """The words that say what a text is about."""
     words = re.findall(r"[^\W\d_][\w'’]{2,}", text)
@@ -236,7 +258,7 @@ def compare(draft, windows, today=None, around=""):
                        or kind in ("day", "time") and OWN_PLANS.search(part) or kind == "day" and DEADLINE.search(other.context) and not DEADLINE.search(sentence)
                        or kind == "time" and ZONE.search(other.context))
             if not any(c.yours == sentence and c.theirs == other.context for c in found):
-                found.append(Conflict(kind, sentence, other.context, window, own[0].said, other.said, sure=bool(link >= 1 and close and not excused and not agrees_elsewhere)))
+                found.append(Conflict(kind, sentence, other.context, window, own[0].said, other.said, sure=bool(link >= 1 and close and looks_like_a_slip(kind, own[0].values, other.values) and not excused and not agrees_elsewhere)))
     if ATTACHED.search(draft) and not FILE.search(f"{draft}\n{around}"):
         found.append(Conflict("attachment", next(s for s in sentences(draft) if ATTACHED.search(s)), "Nothing is attached", "your draft"))
     return found
