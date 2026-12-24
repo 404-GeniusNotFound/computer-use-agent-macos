@@ -288,10 +288,10 @@ class Tools(v1.Tools):
         self.call("launch_app", app_name=app, activate=self.in_front)
         self.surface, self.app = "app", app
 
-    @staticmethod
-    def reopen(app):
-        """Open an app the way a click in the Dock does, which gives it a window if it has none."""
+    def wake(self, app):
+        """Bring an app to the front, and give it a window if it has none, as a click in the Dock does."""
         subprocess.run(["open", "-a", app], capture_output=True, timeout=10, check=False)
+        self.call("launch_app", app_name=app, activate=True)
 
     def press(self, mark):
         if self.surface == "web":
@@ -931,9 +931,6 @@ class AgentV2(v1.VoiceAgent):
         began, longest = time.time(), max(5, patience + 1) if self.settle else 0.2
         seen = now = since = problem = None
         while True:
-            if opening and not (seen and (seen["marks"] or seen["text"])) and time.time() - began > 2.5:
-                self.tools.reopen(opening)  # an app opened behind another one, or left without a window, sometimes shows none until it is in front
-                opening, longest = None, 15
             time.sleep(self.settle / 4)
             self.check_stop()
             try:
@@ -949,6 +946,9 @@ class AgentV2(v1.VoiceAgent):
                     return seen
             except ToolError as error:
                 problem, now = error, None
+            if opening and not (seen and (seen["marks"] or seen["text"])) and time.time() - began > 2.5 and not isinstance(problem, NotAllowed):
+                self.tools.wake(opening)  # macOS can let an app that was opened behind another one sleep, and then it doesn't answer
+                opening, longest = None, time.time() - began + 8
             if time.time() - began > longest:
                 if seen is None or isinstance(problem, NotAllowed):
                     raise problem

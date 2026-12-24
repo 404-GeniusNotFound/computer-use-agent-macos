@@ -643,7 +643,7 @@ def test_a_list_can_be_longer_than_the_screens_that_are_kept():
 def test_an_app_without_a_window_is_opened_again():
     empty, done = screen(), []
     agent, task, _ = begin(empty, screen(mark(1, "7")))
-    agent.tools.reopen = lambda app: (done.append(app), agent.tools._move("reopen"))
+    agent.tools.wake = lambda app: (done.append(app), agent.tools._move("wake"))
     agent.settle = 0.01
     text, wrong = task.call("open_app", {"app": "Calculator"})
     assert done == ["Calculator"] and not wrong and '"7"' in text

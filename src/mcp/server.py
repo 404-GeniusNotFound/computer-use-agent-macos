@@ -1506,6 +1506,8 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 limit = max(1, min(300, int(arguments.get("max_elements", 25))))
                 depth = max(1, min(40, int(arguments.get("max_depth", 8))))
                 som_res = client.inspect_som(app_name=app_name, max_depth=depth, max_elements=limit)
+                if som_res.get("silent"):  # asking it again in another way would only take longer
+                    return {"content": [{"type": "text", "text": f"❌ [antigravity_inspect_ui] {som_res.get('error')}"}], "isError": True}
                 if som_res.get("ok"):
                     marks = som_res.get("marks", [])
                     if query:

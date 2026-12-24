@@ -129,6 +129,8 @@ try:
     _ax.AXUIElementCopyActionNames.restype = c_int32
     _ax.AXUIElementCopyActionNames.argtypes = [c_void_p, POINTER(c_void_p)]
 
+    _ax.AXUIElementSetMessagingTimeout.restype = c_int32
+    _ax.AXUIElementSetMessagingTimeout.argtypes = [c_void_p, ctypes.c_float]
     _ax.AXUIElementPerformAction.restype = c_int32
     _ax.AXUIElementPerformAction.argtypes = [c_void_p, c_void_p]
 
@@ -212,6 +214,7 @@ kCGMouseEventClickState = 1
 
 # Standard Accessibility Action & Attribute Constants
 kAXPressAction = 'AXPress'
+kAXErrorCannotComplete = -25204  # no answer in time
 kAXConfirmAction = 'AXConfirm'
 kAXCancelAction = 'AXCancel'
 kAXShowMenuAction = 'AXShowMenu'
@@ -420,9 +423,13 @@ class AXDaemon:
             return (target_pid, target_name, None, None, "", [0, 0, 0, 0])
 
         target_window = None
-        # Step 1: Try AXFocusedWindow
+        # Step 1: Try AXFocusedWindow. An app that is asleep or hangs would hold up every question for 6 seconds, so ask once and briefly.
+        _ax.AXUIElementSetMessagingTimeout(app_elem, ctypes.c_float(2.0))
         win_ref = c_void_p()
-        if _ax.AXUIElementCopyAttributeValue(app_elem, _INTERNED_CFSTRS['AXFocusedWindow'], byref(win_ref)) == 0 and win_ref.value:
+        err = _ax.AXUIElementCopyAttributeValue(app_elem, _INTERNED_CFSTRS['AXFocusedWindow'], byref(win_ref))
+        if err == kAXErrorCannotComplete:
+            return (target_pid, target_name, None, None, "", [0, 0, 0, 0])
+        if err == 0 and win_ref.value:
             target_window = win_ref.value
         # Step 2: Try AXMainWindow
         if not target_window:
@@ -550,7 +557,9 @@ class AXDaemon:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return {
                 "ok": False,
-                "error": f"Failed to resolve target process for app='{app_name}' or pid='{pid}'",
+                "error": f"Failed to resolve target process for app='{app_name}' or pid='{pid}'" if not target_pid
+                         else f"{resolved_name} did not answer in time. It may be busy or asleep.",
+                "silent": bool(target_pid),
                 "elapsed_ms": round(elapsed_ms, 3),
                 "marks": []
             }
@@ -947,7 +956,8 @@ class AXDaemon:
                         displacement = 0.0
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-                    if err == 0:
+                    # Without an answer in time, the press may still have been made, as when it opens a dialog. A click on top could press twice.
+                    if err in (0, kAXErrorCannotComplete):
                         return {
                             "ok": True,
                             "method": "ax_press",
