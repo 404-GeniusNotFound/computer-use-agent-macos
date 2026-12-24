@@ -121,7 +121,6 @@ TOOLS = [
     tool("finish", "End the task. Accepted only if the evidence is on the screen now.", ["say"], say=TEXT, evidence=TEXT),
     tool("give_up", "End the task because it can't be done.", ["say"], say=TEXT),
 ]
-TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
 class Unavailable(RuntimeError):
@@ -638,8 +637,9 @@ class Antigravity:
     QUIET_STEPS = {"user_input", "agent_response", "checkpoint", "error_message"}
     HARMLESS_TOOLS = {"list_resources", "read_resource", "manage_task"}
 
-    def __init__(self, handler):
-        self.handler = handler
+    def __init__(self, handler, rules=None, tools=None):
+        self.handler, self.rules, self.tools = handler, rules or RULES, tools or TOOLS
+        self.tool_names = {t["name"] for t in self.tools}
         self.command = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
         self.process = self.events = self.folder = self.server = None
         self.trouble = ""  # the last error it reported while it was trying again
@@ -660,10 +660,9 @@ class Antigravity:
                             "deny": ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]},
         }
 
-    @staticmethod
-    def agent_file(socket_path):
+    def agent_file(self, socket_path):
         relay = json.dumps(str(Path(__file__).resolve().parent / "mac_tools.py"))
-        catalog = "\n".join(f"- {t['name']}: {t['description']} Arguments: {json.dumps(t['inputSchema']['properties'])}" for t in TOOLS)
+        catalog = "\n".join(f"- {t['name']}: {t['description']} Arguments: {json.dumps(t['inputSchema']['properties'])}" for t in self.tools)
         return f"""---
 name: {AGENT}
 description: Does one task on this Mac with the "{SERVER}" MCP tools.
@@ -679,7 +678,7 @@ mcpServers:
     args: [{relay}, {json.dumps(socket_path)}]
 ---
 
-{RULES.replace("INSTALLED", v1.installed_apps() or "unknown")}
+{self.rules.replace("INSTALLED", v1.installed_apps() or "unknown")}
 
 The tools of the "{SERVER}" server:
 {catalog}
@@ -757,7 +756,7 @@ The tools of the "{SERVER}" server:
         elif method == "ping":
             reply["result"] = {}
         elif method == "tools/list":
-            reply["result"] = {"tools": TOOLS}
+            reply["result"] = {"tools": self.tools}
         elif method == "tools/call":
             text, wrong = self.handler(given.get("name"), given.get("arguments") or {})
             reply["result"] = {"content": [{"type": "text", "text": text}], "isError": wrong}
@@ -812,12 +811,12 @@ The tools of the "{SERVER}" server:
         details = step.get("tool_info") or {}
         name = step.get("tool_name") or details.get("name") or "an unnamed tool"
         given = details.get("parameters") or {}
-        if name in self.HARMLESS_TOOLS or name.removeprefix(f"mcp_{SERVER}_") in TOOL_NAMES and name.startswith("mcp_"):
+        if name in self.HARMLESS_TOOLS or name.removeprefix(f"mcp_{SERVER}_") in self.tool_names and name.startswith("mcp_"):
             return "" if given.get("ServerName", SERVER) == SERVER else f"{name} on {given['ServerName']}"
         if name == "call_mcp_tool":
             # A step can be announced before its details are known. The details are checked when they come.
             server, wanted = given.get("ServerName", SERVER), given.get("ToolName")
-            return "" if server == SERVER and (wanted is None or wanted in TOOL_NAMES) else f"{server}/{wanted}"
+            return "" if server == SERVER and (wanted is None or wanted in self.tool_names) else f"{server}/{wanted}"
         return name
 
     def problem(self):

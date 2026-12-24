@@ -1,0 +1,107 @@
+"""Second look: the comparison, the watching, and what Gemini may and may not report. No screen and no Gemini."""
+import datetime
+import sys
+import time
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src/agent"), str(Path(__file__).resolve().parent / "second_look")]
+import cases  # noqa: E402
+import second_look  # noqa: E402
+import watch  # noqa: E402
+from score import score  # noqa: E402
+
+TODAY = datetime.date(2026, 12, 24)
+MAIL, CALENDAR = "Mail", "Calendar"
+
+
+def test_the_forty_drafts():
+    caught, _, false, longest = score(cases)
+    assert caught >= 14 and false == 0 and longest < 0.2
+
+
+class Screens:
+    allowed = [MAIL, CALENDAR]
+
+    def __init__(self):
+        self.text, self.read_apps, self.now_front = "", [], MAIL
+
+    def front(self):
+        return self.now_front
+
+    def read(self, app):
+        self.read_apps.append(app)
+        if app == MAIL:
+            return [("AXStaticText", "To: Omar"), ("AXTextArea", self.text)]
+        return [("AXStaticText", line) for line in cases.CALENDAR.splitlines()]
+
+
+def write(watcher, screens, text, start=100.0):
+    watcher.look(start)
+    screens.text = text
+    watcher.look(start + 1)
+    watcher.look(start + 1.5)  # still too soon
+    watcher.look(start + 2.1)
+
+
+def test_it_warns_once_after_a_pause():
+    screens, shown = Screens(), []
+    watcher = watch.Watcher(screens, shown.append, today=TODAY)
+    watcher.look(0)
+    screens.text = "Hi Omar, see you at the budget planning on Friday at 4:30 pm."
+    watcher.look(1)
+    watcher.look(1.5)
+    assert shown == [] and CALENDAR not in screens.read_apps  # nothing else is read while you type
+    watcher.look(2.1)
+    assert [(c.window, c.theirs) for c in shown] == [(CALENDAR, "15:00 – 16:00 Budget planning with Omar")]
+    write(watcher, screens, screens.text + " Bye!")
+    assert len(shown) == 1
+
+
+def test_other_apps_are_not_read():
+    screens, shown = Screens(), []
+    watcher = watch.Watcher(screens, shown.append, today=TODAY)
+    screens.now_front = "Notes"
+    write(watcher, screens, "Hi Omar, see you at the budget planning on Friday at 4:30 pm.")
+    assert screens.read_apps == [] and shown == []
+
+
+class Brain:
+    """Reads the evidence and then reports what it was told to."""
+
+    def __init__(self, *reports):
+        self.reports, self.sent = reports, []
+
+    def send(self, text):
+        self.sent.append(self.judge.call("read_evidence", {})[0])
+        self.answers = [self.judge.call("report_conflict", report) for report in self.reports]
+
+    def next(self, timeout):
+        return {"event": "result"}
+
+    def close(self):
+        pass
+
+
+def test_gemini_must_quote_both_sides_exactly():
+    draft = "Please refund the fare I paid, ₹8,750."
+    right = {"draft_quote": draft, "window": MAIL, "window_quote": "Fare paid ₹7,850"}
+    brain = Brain({**right, "window_quote": "Fare paid ₹7,000"}, {**right, "window": CALENDAR}, {**right, "draft_quote": ""}, right)
+    judge = brain.judge = watch.Judge(brain)
+    shown, screens = [], Screens()
+    windows = {MAIL: cases.FLIGHT, CALENDAR: cases.CALENDAR}
+    unclear = [c for c in second_look.compare(draft, windows, TODAY) if not c.sure]
+    watcher = watch.Watcher(screens, shown.append, judge, TODAY)
+    watcher.draft = (MAIL, draft)
+    watcher.questions.put((draft, windows, unclear))
+    deadline = time.time() + 3
+    while not shown and time.time() < deadline:
+        time.sleep(0.01)
+    assert [wrong for _, wrong in brain.answers] == [True, True, True, False]
+    assert [c.theirs for c in shown] == ["Fare paid ₹7,850"]
+    assert "Fare paid" in brain.sent[0] and "Dentist" not in brain.sent[0]  # only the lines that matter are sent
+
+
+def test_an_attachment_that_is_there():
+    draft = "Hi, I've attached the signed contract."
+    assert [c.kind for c in second_look.compare(draft, {}, TODAY)] == ["attachment"]
+    assert second_look.compare(draft, {}, TODAY, around="contract.pdf 212 KB") == []

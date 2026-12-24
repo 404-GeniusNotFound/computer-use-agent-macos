@@ -1809,6 +1809,12 @@ class HUDLocalServer {
                 if let seconds = seconds { self?.panel?.endWork(after: seconds) } else { self?.panel?.showWork(text ?? "Working") }
             }
             return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+        } else if method == "POST" && path == "/second-look" {
+            if let yours = bodyData["yours"] as? String, let theirs = bodyData["theirs"] as? String {
+                let window = bodyData["window"] as? String ?? ""
+                DispatchQueue.main.async { SecondLookCard.shared.show(yours: yours, theirs: theirs, window: window) }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+            }
         } else if method == "POST" && path == "/ask" {
             if let text = bodyData["text"] as? String {
                 DispatchQueue.main.async { [weak self] in self?.onAsk?(text) }
@@ -2508,6 +2514,17 @@ func runSelfTests() -> Int32 {
     assert(panel.currentState == .idle, "FAIL: Panel must reset to .idle on dismiss")
     assert(!panel.submitTranscript(text: "drop me"), "FAIL: submitTranscript must drop transcripts when dismissed")
     print("✓ Test 13: Ephemeral On-Demand Summon & Dismissal Lifecycle PASSED")
+
+    // Test 14: the Second look card
+    let card = SecondLookCard.shared
+    card.show(yours: "See you on Thursday at 3 pm.", theirs: "Friday 25 December, 15:00 Planning", window: "Calendar")
+    assert(card.isVisible && !card.canBecomeKey, "FAIL: the card must show without taking the keyboard from the draft")
+    assert(card.goButton.title == "Go to Calendar" && !card.goButton.isHidden, "FAIL: the card must lead to the other window")
+    card.show(yours: "I've attached the contract.", theirs: "Nothing is attached", window: "your draft")
+    assert(card.goButton.isHidden, "FAIL: there is no other window to go to")
+    card.hide()
+    assert(!card.isVisible, "FAIL: Ignore must take the card away")
+    print("✓ Test 14: Second look card PASSED")
 
     print("==================================================")
     print(" ALL HUD INVARIANTS AND TESTS PASSED (0 ERRORS)")
