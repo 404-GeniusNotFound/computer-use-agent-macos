@@ -955,6 +955,7 @@ TOOL_DEFINITIONS = [
                 "query": { "type": "string", "description": "Element query filter" },
                 "x": { "type": "number", "description": "Target X screen coordinate for process click" },
                 "y": { "type": "number", "description": "Target Y screen coordinate for process click" },
+                "stay_behind": { "type": "boolean", "default": False, "description": "Press without bringing the app to the front" },
                 "attribute": { "type": "string", "description": "AX attribute name for set_value" },
                 "value": { "type": "string", "description": "Value to set for set_value" },
                 "fallback_to_pid_click": {
@@ -2110,8 +2111,15 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                     y=y,
                     fallback_to_pid_click=fallback,
                     attribute=attribute,
-                    value=value
+                    value=value,
+                    stay_behind=arguments.get("stay_behind", False)
                 )
+                if mark_id is not None and not res.get("ok") and action in ("press", "set_value"):
+                    # Without the daemon the mark means nothing, and a search by app alone could press something else.
+                    return {
+                        "content": [{"type": "text", "text": f"❌ [antigravity_native_app_actuate] {action.upper()}: FAILED\n- {res.get('error')}"}],
+                        "isError": True
+                    }
                 if res.get("ok"):
                     mark_str = f"- Mark ID: {res.get('mark_id')}\n" if res.get('mark_id') is not None else ""
                     return {

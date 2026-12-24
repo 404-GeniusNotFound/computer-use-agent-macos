@@ -37,6 +37,7 @@ from urllib.parse import quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice_agent as v1  # noqa: E402
+import saved  # noqa: E402
 import web  # noqa: E402
 from voice_agent import Stopped, ToolError  # noqa: E402
 
@@ -269,8 +270,15 @@ class Tools(v1.Tools):
     def open_url(self, url):
         if not self.chrome.connect():
             Path(v1.CHROME_PROFILE).mkdir(parents=True, exist_ok=True)
-            self.call("launch_browser", action="launch", url="about:blank", port=v1.CHROME_PORT, user_data_dir=v1.CHROME_PROFILE,
-                      headless=os.environ.get("MAC_AGENT_HEADLESS") == "1")
+            try:
+                self.call("launch_browser", action="launch", url="about:blank", port=v1.CHROME_PORT, user_data_dir=v1.CHROME_PROFILE,
+                          headless=os.environ.get("MAC_AGENT_HEADLESS") == "1")
+            except ToolError:
+                deadline = time.time() + 20  # the very first start of Chrome can take longer than the launcher waits
+                while not self.chrome.running():
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(0.3)
         self.surface, self.app = "web", "Chrome"
         self.in_chrome(self.chrome.open, url)
 
@@ -282,7 +290,9 @@ class Tools(v1.Tools):
         self.surface, self.app = "app", app
 
     def press(self, mark):
-        return self.in_chrome(self.chrome.press, mark) if self.surface == "web" else super().press(mark)
+        if self.surface == "web":
+            return self.in_chrome(self.chrome.press, mark)
+        self.call("native_app_actuate", action="press", app_name=self.app, mark_id=mark["id"], stay_behind=not self.in_front)
 
     def type(self, mark, text):
         return self.in_chrome(self.chrome.type, mark, text) if self.surface == "web" else super().type(mark, text)
@@ -400,6 +410,7 @@ class Task:
         self.screens, self.number, self.seen = {}, agent.screen_number, None  # numbers go on across follow-ups, so an old one never fits a new screen
         self.last_typed, self.calls, self.acted, self.failures = None, 0, 0, 0
         self.result = None  # (worked, message) once the task has ended
+        self.record, self.evidence, self.changed = [], "", False  # what was done, in case the person wants to save it
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
         try:
@@ -408,6 +419,21 @@ class Task:
             agent.tools.surface = None
             seen = agent.tools.look()
         self.show(seen)
+        if agent.tools.surface == "web":  # where a saved copy of this task has to begin
+            self.record.append({"action": "open_url", "url": seen["url"]})
+        elif agent.tools.surface == "app":
+            self.record.append({"action": "open_app", "app": agent.tools.app})
+
+    def note(self, step):
+        """Remember a step that worked, by what it was done to and not by where that was."""
+        kept = {"action": step["action"], **{key: step[key] for key in ("app", "url", "text") if step.get(key)}}
+        if step["target"]:
+            kept.update(role=step["target"]["role"], label=step["target"]["label"])
+        if step["action"] == "scroll":
+            kept["direction"] = step["direction"]
+        if step["action"] in ("open_app", "open_url") and len(self.record) == 1 and self.acted == 1:
+            self.record.clear()  # it began by going somewhere else
+        self.record.append(kept)
 
     def show(self, seen):
         """Remember a screen and describe it for Gemini."""
@@ -563,13 +589,16 @@ class Task:
         after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves else None, quick=more)
         if state(after) != before:
             self.failures = 0
+            self.note(step)
             field = v1.same_control(step["target"], after) if step["action"] == "type" else None
             if field and v1.plain(step["text"]) not in v1.plain(field["value"]):  # cut short, reformatted, or typed somewhere else
                 return f"The screen changed, but the field does not show that text. Check it.\n{self.show(after)}"
             return f"Done, and the screen changed.\n{self.show(after)}"
         if step["action"] == "open_app" or step["action"] == "open_url" and after["url"].rstrip("/") == step["url"].rstrip("/"):
+            self.note(step)
             return f"Done. It was already open.\n{self.show(after)}"
         shown = self.show(after)
+        self.agent.tools.in_front = True  # some apps only react when they are in front, so the next try is made there
         raise self.failed(f"Nothing changed on the screen. Try another way.\n{shown}", "I tried three times and nothing changed.")
 
     def several(self, screen, steps):
@@ -596,6 +625,7 @@ class Task:
             if v1.screen_text(self.seen) != last or proof not in last:  # it is still changing, or the proof may be on its way
                 self.seen = self.agent.look_settled()
         if not self.acted or (proof and proof in v1.screen_text(self.seen)):
+            self.evidence = evidence
             return self.end(True, say or "Done.")
         raise self.failed(f"Not accepted: those words are not on the screen.\n{self.show(self.seen)}",
                           "I couldn't confirm that it worked. Please check the screen.")
@@ -844,6 +874,8 @@ class AgentV2(v1.VoiceAgent):
         self.task = None
         self.asking_seconds = 0.0  # spent waiting for the person to answer
         self.acted = 0  # steps carried out in the latest task
+        self.mend = None  # the saved task that no longer worked as saved
+        self.last = None  # the request and the task that worked last, which can be saved
         self.notes = queue.Queue()  # what the person said while a task was running
         self.screen_number = 0
         self.tasks, self.last_end, self.turn_open = 0, 0.0, False  # the conversation so far
@@ -932,6 +964,8 @@ class AgentV2(v1.VoiceAgent):
         said = []
         while not self.notes.empty():
             said.append(self.notes.get())
+        if said and self.task:
+            self.task.changed = True
         return "".join(f"THE PERSON ADDED: {text}\n" for text in said)
 
     # One conversation can hold several tasks
@@ -1014,6 +1048,87 @@ class AgentV2(v1.VoiceAgent):
             return task.result
         return (False, "I tried, but nothing changed on the screen.") if wrong else (True, done)
 
+    # Saved tasks
+
+    def about_saved(self, request):
+        """Save the last task, or list or forget saved ones. None if the request is about something else."""
+        words = saved.tidy(request)
+        if found := saved.SAVE.fullmatch(words):
+            if not self.last:
+                return False, "I can only save a task right after it worked."
+            request, task = self.last
+            if task.changed:
+                return False, "You changed that one while I was working. Ask for it once more in one go, then I can save it."
+            if saved.TIMELY.search(request):
+                return False, "That one depends on the day or on what is new, so I should work it out each time. I didn't save it."
+            steps = [step for step in task.record if step["action"] != "look"]
+            if not steps:
+                return False, "There was nothing to do in that one, so I didn't save it."
+            kept = saved.make(found[1], request, steps, task.result[1], task.evidence)
+            saved.keep(kept)
+            return True, f"Saved. Say \"{kept['name']}\" to do it again."
+        if saved.LIST.fullmatch(words):
+            names = [task["name"] for task in saved.load()]
+            return True, f"I can repeat: {', '.join(names)}." if names else "Nothing is saved yet. After a task, say \"save this as\" and a name."
+        if found := saved.FORGET.fullmatch(words):
+            tasks = saved.load()
+            left = [task for task in tasks if task["name"].casefold() != found[1].casefold()]
+            if len(left) == len(tasks):
+                return None  # it may mean a task in some other app
+            saved.store(left)
+            return True, f"I forgot {found[1]}."
+        return None
+
+    def repeat(self, task, now):
+        """Do a saved task again without Gemini, as far as the screens are the same. Returns what Gemini needs to know to go on from there."""
+        added, self.mend = "", None
+        for place, step in enumerate(now["steps"]):
+            self.check_stop()
+            if step.get("think") or task.changed or not self.notes.empty():
+                break
+            given = {key: step[key] for key in ("app", "url", "text", "direction") if key in step}
+            if step["action"] in ("press", "type"):
+                same = self.find(task, step)
+                if not same:
+                    self.mend = now  # save the new way if Gemini finds it
+                    break
+                given["screen"] = task.number
+                given.update({"mark": same["mark"]} if step["action"] == "type" else {"marks": [same["mark"]]})
+            text, wrong = task.call(step["action"], given)
+            if task.result:  # the person said no or stop
+                return ""
+            if task.changed:  # they said something meanwhile, which came back with the screen
+                added += text.partition("<<<SCREEN")[0]
+            if wrong:
+                self.mend = now
+                break
+        else:
+            place = len(now["steps"])
+            if not task.changed and self.notes.empty() and self.still_true(task, now):
+                task.call("finish", {"say": now["say"], "evidence": now["evidence"]})
+                if task.result:
+                    self.log("[agent] repeated a saved task without Gemini")
+                    return ""
+        task.failures = 0
+        self.log(f"[agent] repeated {place} of {len(now['steps'])} saved steps, and Gemini goes on from there")
+        return (f"{added}You have done this before, and {place} of its {len(now['steps'])} steps are done already. What was left last time:\n"
+                f"{saved.describe_rest(now['steps'][place:])}\nThe screen may differ from last time, so go by what you see.\n")
+
+    def find(self, task, step):
+        """The one control that a saved step was done to. None if it is not there, or if there are several like it."""
+        for attempt in range(2):
+            same = [m for m in task.seen["marks"] if m["role"] == step["role"] and v1.plain(m["label"]) == v1.plain(step["label"])]
+            if same or attempt:
+                return same[0] if len(same) == 1 else None
+            task.call("look", {})
+
+    @staticmethod
+    def still_true(task, now):
+        """Whether what was said last time can be said again: its proof is on the screen, and so is every number in it."""
+        text = v1.screen_text(task.seen)
+        known = text + " " + now["request"]
+        return bool(now["evidence"]) and v1.plain(now["evidence"]) in text and all(n in known for n in re.findall(r"\d+(?:[.,:]\d+)*", now["say"]))
+
     def head_start(self, request, task):
         """Open the app that the request names before Gemini is asked. It saves a whole turn, because Gemini would do that first."""
         words = " ".join(request.split()).rstrip(".!?")
@@ -1035,17 +1150,23 @@ class AgentV2(v1.VoiceAgent):
         self.heard()  # drop anything said after the last task ended
         self.acted = 0
         self.continue_or_start_again()
-        task = self.task = Task(self)
+        task, repeat = Task(self), None
+        self.task = task
         started, asked = time.time(), self.asking_seconds
         reminders, recovered, deadline, alive = 0, False, time.time() + TASK_SECONDS, time.time()
         try:
             self.tools.in_front = True
             try:
-                if done := self.instant(request, task):
+                if done := self.about_saved(request) or self.instant(request, task):
                     return done
-                ready = self.head_start(request, task)
+                repeat, now = saved.match(request, saved.load())
+                ready = "" if repeat else self.head_start(request, task)
             finally:
                 self.tools.in_front = False
+            if repeat:
+                ready = self.repeat(task, now)
+                if task.result:
+                    return task.result
             if task.result:  # macOS keeps the app closed
                 return task.result
             self.turn_open = True
@@ -1093,6 +1214,10 @@ class AgentV2(v1.VoiceAgent):
             if self.waiting:
                 self.answers.put("stop")  # nobody needs the answer any more
             self.acted = task.acted
+            if task.result and task.result[0] and task.acted and not self.stopping.is_set():
+                self.last = request, task
+                if repeat and self.mend and not task.changed:
+                    saved.keep(saved.make(self.mend["name"], self.mend["request"], task.record, task.result[1], task.evidence))
             spent = time.time() - started - (self.asking_seconds - asked)
             self.log(f"[agent] took {spent:.1f} s: {task.busy_seconds:.1f} s on the Mac, the rest waiting for Gemini. {task.calls} calls")
             self.last_end = time.time()

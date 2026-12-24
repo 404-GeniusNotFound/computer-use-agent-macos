@@ -6,6 +6,7 @@ It prints how long each step took.
 """
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +14,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
 import agent_v2  # noqa: E402
+import saved  # noqa: E402
 
+saved.FILE = Path(tempfile.mkdtemp()) / "saved.json"
 START = "<!doctype html><meta charset=utf-8><title>Test</title>"
 PAGES = {
     "/slow": START + """<button onclick="s.textContent='Loading';s.setAttribute('aria-busy','true');
@@ -54,6 +57,10 @@ class NoBrain:
         pass
 
     close = start
+    trouble = ""
+
+    def send(self, text):
+        raise RuntimeError(f"Gemini was needed: {text[:600]}")
 
 
 def main():
@@ -106,6 +113,21 @@ def main():
         step("press", "Delete all orders?", screen=task.number, marks=[number("Clean up")])
         step("press", "Kept", screen=task.number, marks=[number("Cancel")])
         step("finish", "ended", say="Done.", evidence="Kept")
+
+        task = agent_v2.Task(agent)  # now something short, to save and repeat
+        step("open_url", "Order", url=f"{base}/hard")
+        step("type", "Coupon SAVE5", screen=task.number, mark=number("Coupon"), text="SAVE5")
+        step("press", "Saved for later", screen=task.number, marks=[number("Save")])
+        step("press", "Noted", screen=task.number, marks=[number("OK")])
+        step("finish", "ended", say="Coupon SAVE5 is in.", evidence="Coupon")
+        agent.last = "put in the coupon SAVE5", task
+        print(agent.run("save this as coupon")[1])
+        for request, wanted in (("coupon", "SAVE5"), ("put in the coupon XMAS", "XMAS")):
+            began = time.time()
+            worked, said = agent.run(request)  # there is no Gemini here, so this fails if it needs one
+            print(f"{'ok ' if worked and wanted in said else 'BAD'} {time.time() - began:5.2f} s  repeated without Gemini: {request} -> {said}")
+            if not worked or wanted not in said:
+                problems.append(request)
     finally:
         agent.close()
         subprocess.run(["pkill", "-f", "--", f"--user-data-dir={agent_v2.v1.CHROME_PROFILE}"], check=False)

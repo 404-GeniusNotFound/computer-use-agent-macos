@@ -8,8 +8,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src/agent"))
+sys.path[:0] = [str(ROOT / "src/agent"), str(ROOT / "src")]
 import agent_v2  # noqa: E402
+from daemon.client import AXDaemonClient  # noqa: E402
 
 BRIDGE_PORT, PANEL_PORT = 8765, 8767
 PERMISSION_LINK = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -141,6 +142,8 @@ def start_panel():
 
 def main():
     only_check, typed = "--check" in sys.argv, "--type" in sys.argv
+    if sys.platform == "darwin" and not in_use(BRIDGE_PORT):
+        AXDaemonClient(auto_spawn=False).stop_daemon()  # one from before an update may still be running, with the old code
     works, calculator, compiler = check()
     if only_check:
         return 0 if works else 1

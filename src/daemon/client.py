@@ -46,7 +46,7 @@ class AXDaemonClient:
         token: Optional[str] = None,
         token_path: Optional[str] = None,
         auto_spawn: bool = True,
-        timeout: float = 3.0
+        timeout: float = 10.0
     ):
         self.socket_path = os.path.abspath(os.path.expanduser(socket_path or DEFAULT_SOCKET_PATH))
         if token_path:
@@ -228,6 +228,10 @@ class AXDaemonClient:
 
         except (socket.error, ConnectionResetError, BrokenPipeError) as e:
             self.close()
+            if isinstance(e, socket.timeout) and payload.get("action") not in ("inspect", "ping", "list_actions"):
+                # The daemon has the request and may still carry it out, so sending it again could press a button twice.
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                return {"ok": False, "error": "The app did not answer in time. Look before trying again.", "elapsed_ms": round(elapsed_ms, 3)}
             # Retry once with fresh connection
             if self.connect():
                 try:
@@ -307,7 +311,8 @@ class AXDaemonClient:
         fallback_to_pid_click: bool = True,
         button: str = "left",
         attribute: Optional[str] = None,
-        value: Optional[str] = None
+        value: Optional[str] = None,
+        stay_behind: bool = False
     ) -> Dict[str, Any]:
         """
         Execute instant cursorless actuation (<1ms).
@@ -331,7 +336,8 @@ class AXDaemonClient:
             "x": x,
             "y": y,
             "fallback_to_pid_click": fallback_to_pid_click,
-            "button": button
+            "button": button,
+            "stay_behind": stay_behind
         }
         return self.send_request(payload)
 

@@ -15,6 +15,7 @@ Key Architectural Invariants:
 """
 
 import os
+import re
 import sys
 import time
 import math
@@ -332,6 +333,7 @@ class AXDaemon:
         # RAM Cache for indexed marks: mark_id -> {ref, pid, bounds, center, role, title, ...}
         self._mark_cache: Dict[int, Dict[str, Any]] = {}
         self._cache_lock = threading.Lock()
+        self._pids: Dict[str, int] = {}
         self._last_index_time: float = 0.0
         self._last_app_name: str = ""
         self._last_pid: int = 0
@@ -372,12 +374,26 @@ class AXDaemon:
         """Resolve PID for application by name."""
         if not app_name:
             return 0
-        try:
-            out = subprocess.check_output(['pgrep', '-i', app_name]).decode().strip()
-            lines = [int(line) for line in out.splitlines() if line]
-            return lines[0] if lines else 0
-        except Exception:
-            return 0
+        known = self._pids.get(app_name)
+        if known:
+            try:
+                os.kill(known, 0)
+                return known
+            except PermissionError:
+                return known
+            except OSError:
+                del self._pids[app_name]
+        # The program inside the app comes first. The name alone also fits helpers, such as CalendarAgent for Calendar.
+        exact = re.escape(app_name)
+        for search in (['-f', f'/{exact}\\.app/Contents/MacOS/'], ['-ix', exact], ['-i', exact]):
+            try:
+                out = subprocess.run(['pgrep', *search], capture_output=True, text=True, timeout=2).stdout
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if out.split():
+                self._pids[app_name] = int(out.split()[0])
+                return self._pids[app_name]
+        return 0
 
     def resolve_target_window(self, app_name: Optional[str] = None, pid: Optional[int] = None) -> Tuple[int, str, Any, Any, str, List[float]]:
         """
@@ -857,7 +873,8 @@ class AXDaemon:
         x: Optional[float] = None,
         y: Optional[float] = None,
         fallback_to_pid_click: bool = True,
-        button: str = 'left'
+        button: str = 'left',
+        stay_behind: bool = False
     ) -> Dict[str, Any]:
         """
         Instant cursorless actuation (<1ms invariant).
@@ -889,8 +906,9 @@ class AXDaemon:
                 bounds = mark_info["bounds"]
                 center = mark_info["center"]
 
-                # Ensure target application is raised and frontmost before input dispatch
-                self.ensure_app_frontmost(app_name=app_name or mark_info.get("app_name"), pid=target_pid)
+                # Ensure target application is raised and frontmost before input dispatch, unless someone is using another one
+                if not stay_behind:
+                    self.ensure_app_frontmost(app_name=app_name or mark_info.get("app_name"), pid=target_pid)
 
                 # Mock mode fast path
                 if self.mock:
@@ -945,6 +963,8 @@ class AXDaemon:
 
                 # Fallback to process-targeted CGEventPostToPid
                 if fallback_to_pid_click and target_pid:
+                    if stay_behind:  # a click, unlike a press, needs the window in front
+                        self.ensure_app_frontmost(app_name=app_name or mark_info.get("app_name"), pid=target_pid)
                     click_res = self.post_pid_click(target_pid, center[0], center[1], button=button)
                     click_res["mark_id"] = int_mark_id
                     click_res["mark"] = f"[{int_mark_id}]"
@@ -1150,7 +1170,8 @@ class AXDaemon:
                 x=req.get("x"),
                 y=req.get("y"),
                 fallback_to_pid_click=req.get("fallback_to_pid_click", True),
-                button=req.get("button", "left")
+                button=req.get("button", "left"),
+                stay_behind=bool(req.get("stay_behind", False))
             )
 
         elif action == "click_pid":
