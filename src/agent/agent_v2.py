@@ -463,8 +463,8 @@ class Task:
         """The screen as it is now, sent along with a refusal so that Gemini doesn't have to ask for it."""
         return self.show(self.agent.tools.look())
 
-    def take(self, step):
-        """Refuse, ask, act, and look again, in that order."""
+    def take(self, step, more=False):
+        """Refuse, ask, act, and look again, in that order. With more steps to come, it goes on as soon as something has changed."""
         if never := refusal(step):
             self.end(False, never)
             raise Refused(f"Not allowed: {never} The task has ended.")
@@ -505,7 +505,7 @@ class Task:
         elif step["action"] != "scroll":
             self.last_typed = None  # sent, or left behind
         leaves = step["action"] == "enter" or step["direction"] == "back" or step["target"] and step["target"]["role"] in ("a", "link")
-        after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves else None)
+        after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves else None, quick=more)
         if state(after) != before:
             self.failures = 0
             field = v1.same_control(step["target"], after) if step["action"] == "type" else None
@@ -531,7 +531,7 @@ class Task:
                 raise Refused(f"Did the first {place}. '{what}' needs a call of its own.\n{self.show(self.seen)}")
             if place and not self.agent.notes.empty():
                 raise Refused(f"Did the first {place}, then stopped because the person said something.\n{self.show(self.seen)}")
-            answer = self.take(step)
+            answer = self.take(step, more=place + 1 < len(steps))
         return answer
 
     def finish(self, say, evidence):
@@ -828,7 +828,7 @@ class AgentV2(v1.VoiceAgent):
         except (OSError, RuntimeError):
             pass
 
-    def look_settled(self, before=None, patience=None):
+    def look_settled(self, before=None, patience=None, quick=False):
         """Read the screen until it holds still. Quick when something has changed and stopped changing, patient when nothing has yet.
         Version 1 always waited for two readings a third of a second apart, which was most of the time that a step took."""
         patience = 6 * self.settle if patience is None or not self.settle else patience
@@ -843,6 +843,8 @@ class AgentV2(v1.VoiceAgent):
                 if not same:
                     since = time.time()
                 waited = time.time() - began
+                if quick and now != before and not seen.get("busy") and (seen["marks"] or seen["text"]):
+                    return seen  # the next step in the list looks for its own control again
                 still = same and time.time() - since >= self.settle and (seen["marks"] or seen["text"])
                 if still and (before is None or now != before or waited >= patience) and not (seen.get("busy") and waited < 3):
                     return seen
