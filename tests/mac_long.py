@@ -48,7 +48,7 @@ class NoBrain:
 def main():
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
-    questions, in_front = [], []
+    questions, in_front, before = [], [], front()
 
     def ask(question):
         questions.append(question)
@@ -87,7 +87,7 @@ def main():
         step("finish", "ended", say="Ordered.", evidence="Thank you Asha")
         print(f"The whole task took {time.time() - began:.1f} s without Gemini. Asked: {questions}")
         print(f"In front after each step: {in_front}")
-        if {"Calculator", "TextEdit"} & set(in_front):
+        if {"Calculator", "TextEdit"} & set(in_front) - {before}:
             sys.exit("An app came to the front, which would disturb someone using the Mac.")
         asked = len(questions) == 2 and "Place order" in questions[1]  # the first is about opening a page on this Mac itself
         sys.exit(0 if asked else "It should have asked before placing the order.")

@@ -49,13 +49,18 @@ def main():
     windows.front = lambda: "TextEdit"
     try:
         for app in windows.allowed:
-            began = time.time()
-            seen = windows.read(app)
-            print(f"{app}: {len(seen)} texts in {time.time() - began:.2f} s, total found: {any('1,274.40' in t for _, t in seen)}")
-            print("   ", [t[:60] for _, t in seen][:12], flush=True)
+            for attempt in range(3):  # Safari only builds the readable copy of a page once someone has asked for it
+                began = time.time()
+                seen = windows.read(app)
+                print(f"{app}: {len(seen)} texts in {time.time() - began:.2f} s, total found: {any('1,274.40' in t for _, t in seen)}")
+                if any("1,274.40" in t or "Hello," in t for _, t in seen):
+                    break
+                time.sleep(2)
+            print("   ", [(role, t[:60]) for role, t in seen][:25], flush=True)
         watcher = watch.Watcher(windows, lambda conflict: found.setdefault(conflict.window, conflict))
         watcher.look()
         marks = windows.client.inspect_som(app_name="TextEdit", max_depth=40, max_elements=900)["marks"]
+        print("TextEdit's controls:", [(m["role"], m["title"][:30]) for m in marks][:30], flush=True)
         windows.client.set_value(next(m["mark_id"] for m in marks if m["role"] == "AXTextArea"), DRAFT)
         deadline = time.time() + 15
         typed = time.time()
