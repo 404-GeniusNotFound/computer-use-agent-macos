@@ -38,7 +38,7 @@ READ = r"""
   };
   const labelOf = el => tidy(nameIn(el.labels?.[0]) || el.ariaLabel || (el.getAttribute('aria-labelledby') && byId(el, el.getAttribute('aria-labelledby'))) ||
     (el.tagName === 'SELECT' ? '' : whole(el)) || el.placeholder || el.title || (/^(submit|button|reset)$/.test(el.type) && el.value) ||
-    el.querySelector('img[alt]:not([alt=""])')?.alt || el.querySelector('svg title')?.textContent || el.name).slice(0, 90);
+    el.querySelector('img[alt]:not([alt=""])')?.alt || el.querySelector('svg title')?.textContent || el.name).slice(0, 160);
   const valueOf = el => {
     if (/^(checkbox|radio)$/.test(el.type)) return el.checked ? 'on' : 'off';
     if (el.ariaChecked && el.ariaChecked !== 'null') return el.ariaChecked === 'true' ? 'on' : 'off';
