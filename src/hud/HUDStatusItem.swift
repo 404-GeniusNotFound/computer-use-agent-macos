@@ -18,6 +18,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     var onTriggerVoice: (() -> Void)?
     var onShowPanel: (() -> Void)?
     var onHidePanel: (() -> Void)?
+    var panelIsOpen: (() -> Bool)?
     var onPlan: (() -> Void)?
     var onSwitchAccount: (() -> Void)?
 
@@ -117,20 +118,9 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         guard let menu = contextMenu else { return }
         menu.removeAllItems()
 
-        // 1. Header (Brand)
-        let header = NSMenuItem(title: "Mac Agent", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-
-        // 2. Status Info
-        let stateName = panel?.currentState.name ?? "IDLE"
-        let statusItem = NSMenuItem(title: "Status: \(stateName)", action: nil, keyEquivalent: "")
-        statusItem.isEnabled = false
-        menu.addItem(statusItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        for (title, act) in [("Show Panel", #selector(menuShowPanel)), ("Hide Panel", #selector(menuHidePanel))] {
+        // 1. Closing first: it is what someone looks for when the panel is in the way
+        let open = panelIsOpen?() ?? true
+        for (title, act) in [open ? ("Close Panel", #selector(menuHidePanel)) : ("Open Panel", #selector(menuShowPanel)), ("Quit Mac Agent", #selector(menuQuit))] {
             let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
             item.target = self
             menu.addItem(item)
@@ -175,13 +165,6 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         visibleItem.target = self
         visibleItem.state = UserDefaults.standard.bool(forKey: "WorkBehind") ? .off : .on
         menu.addItem(visibleItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        // 6. Quit Action
-        let quitItem = NSMenuItem(title: "Quit Mac Agent", action: #selector(menuQuit), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
     }
 
     /// The same menu, from the button in the panel.

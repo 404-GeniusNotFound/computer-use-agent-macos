@@ -1985,7 +1985,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         server.onSpeak = { [weak self] text in
             guard let self = self else { return }
             self.commandPanel.show(answer: text)
-            guard !self.lastWasTyped else { return }
+            guard !self.lastWasTyped, self.commandPanel.isVisible else { return }  // a closed panel stays quiet
             if case .listening(let heard) = self.panel.currentState {
                 guard heard.isEmpty else { return }  // the person is talking: show it and stay quiet
                 SpeechRecognizerManager.shared.stopRecording()  // or it would hear itself. It listens again afterwards
@@ -2003,7 +2003,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         HUDStatusItem.shared.onShowPanel = { [weak self] in self?.commandPanel.open() }
         HUDStatusItem.shared.onPlan = { [weak self] in self?.showPlan() }
         HUDStatusItem.shared.onSwitchAccount = { [weak self] in self?.offerToSwitchAccount() }
-        HUDStatusItem.shared.onHidePanel = { [weak self] in self?.commandPanel.orderOut(nil) }
+        HUDStatusItem.shared.onHidePanel = { [weak self] in self?.closePanel() }
+        HUDStatusItem.shared.panelIsOpen = { [weak self] in self?.commandPanel.isVisible ?? false }
 
         if !UserDefaults.standard.bool(forKey: "ConversationIsDefault") {  // once, so that turning it off in the menu lasts
             UserDefaults.standard.set(true, forKey: "ConversationIsDefault")
@@ -2034,6 +2035,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         commandPanel.onMicrophone = { [weak self] in self?.speakOrSend() }
         commandPanel.onStop = { GlobalHotkeyManager.shared.onEscapePressed?() }
         commandPanel.onMenu = { button in HUDStatusItem.shared.showMenu(under: button) }
+        commandPanel.onClose = { [weak self] in self?.closePanel() }
+    }
+
+    /// Off the screen, and quiet: it stops its task, its voice and the microphone, so that nothing comes back by itself.
+    private func closePanel() {
+        var listening = false
+        if case .listening = panel.currentState { listening = true }
+        if panel.isWorking || listening || !commandPanel.stopButton.isHidden { GlobalHotkeyManager.shared.onEscapePressed?() }
+        listenAfterSpeaking = false
+        inConversation = false
+        LocalTTSManager.shared.stop()
+        commandPanel.giveBackKeyboard()
+        commandPanel.orderOut(nil)
     }
 
     /// What the agent's process reports: its ports, that it is ready, or what is wrong.
@@ -2840,7 +2854,21 @@ func runSelfTests() -> Int32 {
     hidden.endWork(after: 0)
     hidden.dismiss(animated: true)
     assert(!hidden.isVisible && !GlobalHotkeyManager.shared.holdsEscape, "FAIL: Escape must go back to the other apps")
-    command.orderOut(nil)
+    var closed = 0
+    command.onClose = { closed += 1; command.orderOut(nil) }
+    command.contentView?.layoutSubtreeIfNeeded()
+    assert(!command.closeButton.isHidden && command.closeButton.frame.width > 10, "FAIL: the panel must have a button that closes it")
+    command.closeButton.performClick(nil)
+    assert(closed == 1 && !command.isVisible, "FAIL: the close button must close the panel")
+    let bar = HUDStatusItem()
+    bar.setup(panel: nil)
+    for open in [true, false] {
+        bar.panelIsOpen = { open }
+        bar.updateContextMenu()
+        let titles = bar.contextMenu?.items.map { $0.title } ?? []
+        assert(Array(titles.prefix(2)) == [open ? "Close Panel" : "Open Panel", "Quit Mac Agent"], "FAIL: closing must come first in the menu")
+    }
+    if let item = bar.statusItem { NSStatusBar.system.removeStatusItem(item) }
     print("✓ Test 15: Command panel PASSED")
 
     // Test 16: when to send what was said

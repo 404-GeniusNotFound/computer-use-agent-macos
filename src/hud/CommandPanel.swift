@@ -12,6 +12,7 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
     var onMicrophone: (() -> Void)?
     var onStop: (() -> Void)?
     var onMenu: ((NSView) -> Void)?
+    var onClose: (() -> Void)?
 
     let field = NSTextField()
     let message = NSTextField(wrappingLabelWithString: "")
@@ -22,7 +23,8 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
     let noticeButton = NSButton(title: "", target: nil, action: nil)
     private let more = NSButton()
     private let spinner = NSProgressIndicator()
-    private let close_ = NSButton()
+    private let clear = NSButton()
+    let closeButton = NSButton()
     private var messageRow: NSStackView!
     private var answers: NSStackView!
     private let rows = NSStackView()
@@ -95,7 +97,8 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         symbol(stopButton, "stop.fill", "Stop", #selector(stop))
         stopButton.contentTintColor = .systemRed
         symbol(more, "ellipsis", "More", #selector(showMenu))
-        symbol(close_, "xmark", "Clear this answer", #selector(clearAnswer), size: 12)
+        symbol(closeButton, "xmark.circle.fill", "Close the panel", #selector(closePanel), size: 17)
+        symbol(clear, "chevron.down", "Fold this answer away", #selector(clearAnswer), size: 12)
 
         for (button, act) in [(yesButton, #selector(sayYes)), (noButton, #selector(sayNo)), (noticeButton, #selector(doNotice))] {
             button.bezelStyle = .rounded
@@ -104,12 +107,12 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         }
         for button in [yesButton, noticeButton] { button.font = .boldSystemFont(ofSize: NSFont.systemFontSize) }  // the blue of a main button only shows in the active app
 
-        messageRow = NSStackView(views: [spinner, message, close_])
+        messageRow = NSStackView(views: [spinner, message, clear])
         messageRow.alignment = .top
         messageRow.spacing = 8
         answers = NSStackView(views: [noButton, yesButton, noticeButton])
         answers.spacing = 8
-        let input = NSStackView(views: [field, microphone, stopButton, more])
+        let input = NSStackView(views: [field, microphone, stopButton, more, closeButton])
         input.spacing = 10
 
         for row in [messageRow!, answers!, input] { rows.addArrangedSubview(row) }
@@ -127,7 +130,7 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
             input.widthAnchor.constraint(equalTo: rows.widthAnchor),
             input.heightAnchor.constraint(equalToConstant: 24),
             messageRow.widthAnchor.constraint(equalTo: rows.widthAnchor),
-            close_.widthAnchor.constraint(equalTo: more.widthAnchor)
+            clear.widthAnchor.constraint(equalTo: closeButton.widthAnchor)
         ])
     }
 
@@ -188,14 +191,14 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         noticeButton.isHidden = noticeAction == nil || text != notice
         answers.isHidden = !yesOrNo && noticeButton.isHidden
         messageRow.isHidden = text.isEmpty
-        close_.isHidden = busy || listening || !question.isEmpty || answer.isEmpty
+        clear.isHidden = busy || listening || !question.isEmpty || answer.isEmpty
         stopButton.isHidden = !busy && question.isEmpty
         microphone.contentTintColor = listening ? .systemRed : .secondaryLabelColor
         microphone.toolTip = listening ? "Send what I said" : "Speak"
         field.placeholderString = !question.isEmpty ? "Or type your answer" : busy ? "Add or change something" : Self.ready
         if busy && question.isEmpty { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         spinner.isHidden = !busy || !question.isEmpty
-        message.preferredMaxLayoutWidth = Self.width - 32 - (spinner.isHidden ? 0 : 24) - (close_.isHidden ? 0 : 28)
+        message.preferredMaxLayoutWidth = Self.width - 32 - (spinner.isHidden ? 0 : 24) - (clear.isHidden ? 0 : 28)
 
         // It grows upwards from where it stands, and stays on the screen.
         guard let content = contentView else { return }
@@ -294,6 +297,7 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
     @objc private func stop() { onStop?() }
     @objc private func doNotice() { noticeAction?() }
     @objc private func showMenu() { onMenu?(more) }
+    @objc private func closePanel() { onClose?() }
 
     @objc private func speak() {
         giveBackKeyboard()
