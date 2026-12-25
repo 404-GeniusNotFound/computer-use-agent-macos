@@ -64,7 +64,16 @@ sign)
     MARK="$(cat "$FOLDER/fingerprint")"
     ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
     security unlock-keychain -p "$(cat "$FOLDER/password")" "$KEYCHAIN"
-    codesign --force --sign "$MARK" --keychain "$KEYCHAIN" --timestamp=none -r="designated => identifier \"$ID\" and certificate leaf = H\"$MARK\"" "$APP"
+    with_key() {
+        codesign --force --sign "$MARK" --keychain "$KEYCHAIN" --timestamp=none -r="designated => identifier \"$ID\" and certificate leaf = H\"$MARK\"" "$APP"
+    }
+    if ! with_key 2>/dev/null; then  # some versions of macOS only look in the listed keychains, so list it for as long as this takes
+        LISTED=()
+        while IFS= read -r line; do LISTED+=("$line"); done < <(security list-keychains -d user | sed 's/^ *"//; s/"$//')
+        trap 'security list-keychains -d user -s ${LISTED[@]+"${LISTED[@]}"}' EXIT
+        security list-keychains -d user -s ${LISTED[@]+"${LISTED[@]}"} "$KEYCHAIN"
+        with_key
+    fi
     echo "Signed with your own key, so macOS knows it as the same app."
     ;;
 *)
