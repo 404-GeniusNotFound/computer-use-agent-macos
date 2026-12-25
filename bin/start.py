@@ -138,6 +138,11 @@ def start_panel():
         subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/VoicePanel"], check=False)  # left from last time, and it would listen on other ports
         subprocess.run(["open", "-n", "--env", f"BRIDGE_PORT={port}", "--env", f"HUD_PORT={panel_port}",
                         "--env", "HUD_CONFIG=~/.antigravity/config-v2.json", panel], check=False)
+        deadline = time.time() + 20  # the first start after building it takes several seconds
+        while not in_use(panel_port) and time.time() < deadline:
+            time.sleep(0.2)
+        if not in_use(panel_port):
+            line(False, "The voice panel opened", "Look for a question from macOS. If there is none, press Control+C and run ./bin/start again.")
         print("\nReady. Press Option+Space and say \"open Calculator\". Escape stops it.\n"
               "Allow the microphone when macOS asks. The first start downloads the voices and the listening model, about 1 GB;\n"
               "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n")
