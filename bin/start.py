@@ -4,6 +4,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -12,6 +13,7 @@ sys.path[:0] = [str(ROOT / "src/agent"), str(ROOT / "src")]
 import agent_v2  # noqa: E402
 from daemon.client import AXDaemonClient  # noqa: E402
 
+PANEL_LOG = Path.home() / ".antigravity/run-v2/panel.log"  # only of the last start, and it stays on this Mac
 PERMISSION_LINK = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
 
@@ -120,6 +122,18 @@ def build():
     return line(done.returncode == 0, "The voice panel is built", "Send me the lines above.")
 
 
+def tell_when_listening_is_ready():
+    """The open model loads after the panel has opened. Say so here when it is done, or when it can't be used."""
+    deadline = time.time() + 1800  # the first start downloads it
+    while time.time() < deadline:
+        said = PANEL_LOG.read_text(errors="replace") if PANEL_LOG.exists() else ""
+        if "Open speech model ready" in said:
+            return print("The open listening model is ready.", flush=True)
+        if "open speech model stopped" in said or "open speech model did not start" in said:
+            return print("The open listening model can't be used now, so Apple's listening is used. If the model is on another disk, connect it.", flush=True)
+        time.sleep(1)
+
+
 def start_panel():
     if other := running():
         line(False, "The agent can start", f"It is already running (process {other}).\nStop it with Control+C in its own window, then run ./bin/start again.")
@@ -136,7 +150,10 @@ def start_panel():
             line(False, "The agent started", "Send me the lines above.")
             return 1
         subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/VoicePanel"], check=False)  # left from last time, and it would listen on other ports
-        subprocess.run(["open", "-n", "--env", f"BRIDGE_PORT={port}", "--env", f"HUD_PORT={panel_port}",
+        PANEL_LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        PANEL_LOG.write_text("")
+        PANEL_LOG.chmod(0o600)
+        subprocess.run(["open", "-n", "--stdout", str(PANEL_LOG), "--stderr", str(PANEL_LOG), "--env", f"BRIDGE_PORT={port}", "--env", f"HUD_PORT={panel_port}",
                         "--env", "HUD_CONFIG=~/.antigravity/config-v2.json", panel], check=False)
         deadline = time.time() + 20  # the first start after building it takes several seconds
         while not in_use(panel_port) and time.time() < deadline:
@@ -149,7 +166,8 @@ def start_panel():
                 return 1
         print("\nReady. Press Option+Space and say \"open Calculator\". Escape stops it.\n"
               "Allow the microphone when macOS asks. The listening model needs about half a minute after each start. The first start downloads the voices and the listening model, about 1 GB;\n"
-              "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n")
+              "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n", flush=True)
+        threading.Thread(target=tell_when_listening_is_ready, daemon=True).start()
         return bridge.wait()
     except KeyboardInterrupt:
         return 0

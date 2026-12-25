@@ -2567,6 +2567,7 @@ func runDemoSequence(panel: HUDPanel) {
 @main
 struct AntigravityHUDMain {
     static func main() {
+        setvbuf(stdout, nil, _IOLBF, 0)  // each line at once, also when bin/start sends them to a file
         let args = CommandLine.arguments
 
         if args.contains("--test") {
