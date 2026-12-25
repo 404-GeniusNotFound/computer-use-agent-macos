@@ -71,7 +71,7 @@ if "$OUTPUT_BIN" --icon "$ICONS/large.png" && [ -s "$ICONS/large.png" ]; then
     rm "$ICONS/large.png"
     iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/AppIcon.icns"
 fi
-codesign --force --sign - "$APP" 2>/dev/null
+"$SCRIPT_DIR/signing_key.sh" sign "$APP"
 rm -rf "$WORKSPACE_ROOT/bin/VoicePanel.app"  # its name before
 echo "Open it with a double-click: $APP"
 

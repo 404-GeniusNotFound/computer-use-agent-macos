@@ -461,7 +461,7 @@ class Tools(v1.Tools):
         except ToolError as error:
             problem = error
         if self.surface == "app" and (problem or not seen["marks"]) and may_control(self.app) is False:
-            raise NotAllowed(f"macOS doesn't let me control {self.app} yet. Allow it in {permission_page()}, then ask me again.")
+            raise NotAllowed(f"macOS doesn't let me control {self.app} yet. Allow it in {permission_page()}, then ask me again. If it is already on there, remove it from the list and add it again.")
         if problem:
             raise problem
         return private.screen(seen)

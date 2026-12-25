@@ -38,6 +38,10 @@ jobs:
       - name: Phonon speaks and the open model writes it down
         if: matrix.machine == 'macos-latest'  # the speech packages are for Apple silicon
         run: uv run --no-project --python 3.12 tests/voice_loop.py
+      - name: Two builds signed with one key are the same app
+        if: always()
+        timeout-minutes: 3
+        run: bash tests/signing_key.sh
       - name: Build the voice panel
         run: bash bin/build_hud.sh
       - name: Panel self-test
