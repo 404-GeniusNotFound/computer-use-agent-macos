@@ -215,6 +215,15 @@ class TestChecks(unittest.TestCase):
             task.call("press", {"screen": 2, "marks": [1], "then_finish": {"say": "It is saved.", "evidence": ["Thank you", "Saved"]}})
             self.assertEqual(task.result, (True, "It is saved.") if ended else None, text)
 
+    def test_a_number_that_it_typed_itself_may_be_said(self):
+        form = screen(mark(1, "Total", "textbox"), mark(2, "Save"))
+        for say, ended in (("I saved $1,274.40.", True), ("I saved $1,247.40.", False)):
+            _, task, _ = begin(form, screen(mark(1, "Total", "textbox", "1274.40"), mark(2, "Save")), screen(text="Saved."), answer="yes")
+            task.call(*OPEN)
+            task.call("steps", {"screen": 2, "steps": [{"action": "type", "mark": 1, "text": "1274.40"}, {"action": "press", "mark": 2}],
+                                "then_finish": {"say": say, "evidence": ["Saved"]}})
+            self.assertEqual(task.result, (True, say) if ended else None)
+
     def test_words_still_in_the_field_do_not_show_that_they_were_sent(self):
         still = screen(mark(1, "Type a message", "textbox", "I'll reach by 6"), mark(2, "Send"), text="Not connected")
         _, task, _ = begin(CHAT, TYPED, still, answer="yes")

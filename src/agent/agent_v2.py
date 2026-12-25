@@ -691,12 +691,12 @@ class Task:
         proof = next((v1.plain(str(w)) for w in (words if isinstance(words, list) else [words or ""])
                       if v1.plain(str(w)) and whole(v1.plain(str(w)), now) and not whole(v1.plain(str(w)), self.before)), "")
         trouble = {found[0] for found in WENT_WRONG.finditer(now)} - {found[0] for found in WENT_WRONG.finditer(self.before)}
-        known = f"{now} {v1.plain(self.agent.request)}"
+        known = re.sub(r"(?<=\d),(?=\d)", "", " ".join([now, self.agent.request, *(step.get("text") or "" for step in self.record)]))
         typed = any(proof in v1.plain(step.get("text") or "") for step in self.record)
         last = self.record[-1]["action"] if self.record else ""
         if (not say or not proof or trouble or not answer.startswith("Done") or not self.agent.notes.empty()
                 or last != "type" and typed  # still in the field, which does not show that it was sent
-                or not all(number in known for number in re.findall(r"\d+(?:[.,:]\d+)*", say))):
+                or not all(number in known for number in re.findall(r"\d+(?:[.:]\d+)*", re.sub(r"(?<=\d),(?=\d)", "", say)))):
             return f"Not ended yet. Look whether the task is done.\n{answer}"
         self.evidence = proof
         return self.end(True, say)
