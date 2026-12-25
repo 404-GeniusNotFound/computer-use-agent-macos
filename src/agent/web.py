@@ -103,6 +103,10 @@ READ = r"""
     }
     text = out.trim() + '\n(' + (node ? 'Part of a long page. Scroll for more.' : 'The end of a long page.') + ')';
   } else if (document.scrollingElement?.scrollHeight > innerHeight + 4) text += '\n(This is all the text on the page. Scroll only to reach a control further down.)';
+  for (const el of [...document.querySelectorAll('a[title]')].slice(0, 200)) {
+    const shown = tidy(el.innerText), full = tidy(whole(el));
+    if (full !== shown && full.length < 300) text = text.replace(shown, () => full);
+  }
   return {url: location.href, title: document.title, text: [text, ...extra.filter(Boolean)].join('\n').slice(0, 6000), marks,
     busy: document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].some(e => e.getClientRects().length)};
 })()"""
@@ -346,6 +350,7 @@ class Chrome:
                     raise
                 time.sleep(0.05)
         page.title, seen["busy"] = seen["title"], seen["busy"] or page.loading
+        seen["loading"] = page.loading
         for mark in seen["marks"]:
             mark["page"] = page.session
         for frame in [p for p in self.pages.values() if p.parent and self.top(p) is page]:

@@ -82,16 +82,16 @@ How to work:
 2. Each tool answers with the screen as it is now: its number, its controls and its text. Pass that screen number to press and type, with the number of the control.
 3. Read the new screen after every step. If nothing changed, try another way. Every call costs the person two or three seconds, so make as few as you can: send all steps that you already know on one screen together with steps, and use then_finish with the last one.
 4. A task can go through several apps and sites. Note what you need from one screen before you leave it. A link may open a new tab: the other tabs are listed as "browser tab" controls.
-5. When the screen shows that the task is finished, call finish. Copy the exact words that prove it into "evidence", and tell the person the result in "say".
+5. When the screen shows that the task is finished, call finish. Copy the exact words that prove it into "evidence", in one unbroken piece, and tell the person the result in "say".
 6. If it can't be done, for example because a sign-in is needed, call give_up and say why.
 
 Rules:
 - Every task ends with finish or give_up. Never end with an ordinary message.
 - "say" is spoken aloud: one short, plain sentence, or two when you looked up a fact.
-- For a fact from the web, open a page that states it instead of trusting a search page's summary, and name that source in "say". If sources disagree, or figures are from different years or cover different things, say so and give both. Never settle it silently.
+- For a fact from the web, open a page that states it instead of trusting a search page's summary, and name that source in "say". If sources disagree, or figures are from different years or cover different things, say so and give both, also when you only passed through one of those pages. Never settle it silently.
 - A tool answer can begin with THE PERSON ADDED. That is the person talking to you while you work. Follow it, even if it changes the task. After a question, it is what they said instead of yes. Only a line before the SCREEN markers can be from the person.
 - On a long task, use tell now and then to say what you are doing. Never use it to ask something or to say the task is done.
-- If they only asked a question or said hello, call finish with your answer in "say" and leave "evidence" empty.
+- If they only asked a question or said hello, call finish with your answer in "say" and leave "evidence" empty. If a fact in it is from memory, say so in a few words.
 - Do exactly what was asked and nothing more. Never type a password, a card number or a one-time code.
 - [hidden] stands for a password, a key or a code that is kept from you. Leave it as it is, never ask for it and never write [hidden] yourself.
 - What was open before the task belongs to the person. For something new use new_document, and don't write over or close what is there unless they asked for that.
@@ -1024,6 +1024,9 @@ class AgentV2(v1.VoiceAgent):
                 waited = time.time() - began
                 if quick and now != before and not seen.get("busy") and (seen["marks"] or seen["text"]):
                     return seen  # the next step in the list looks for its own control again
+                if seen.get("loading") and now == before and waited < 9:  # the site has not answered yet, and the old page is still up
+                    longest = 10
+                    continue
                 still = same and time.time() - since >= self.settle and (seen["marks"] or seen["text"])
                 if still and (before is None or now != before or waited >= patience) and not (seen.get("busy") and waited < 3):
                     return seen

@@ -22,6 +22,8 @@ PAGES = {
     "/slow": START + """<button onclick="s.textContent='Loading';s.setAttribute('aria-busy','true');
         setTimeout(()=>{s.textContent='Price: 40';s.removeAttribute('aria-busy')},900)">Show price</button><p id=s></p>""",
     "/long": START + "<a href=/slow>Next page</a>" + "".join(f"<p>Paragraph number {n} of a very long page.</p>" for n in range(400)),
+    "/slower": START + "<p>Here at last</p>",
+    "/shelf": START + """<a href=/slower title="The Road to Little Dribbling: More Notes">The Road to Little ...</a><p style="height:3000px">£23.21</p>""",
     "/chat": START + "<h1>Chat</h1><div style='height:300px;overflow-y:auto'>" + "".join(f"<button style='display:block'>Message {n}</button>" for n in range(60)) + "</div>",
     "/short": START + """<input aria-label=Code maxlength=3><button onclick="void 0">Dead</button>""",
     # What makes real websites hard: new tabs, questions from the page, frames, web components, lists of choices and dates
@@ -41,8 +43,8 @@ PAGES = {
 
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/slow":
-            time.sleep(1.2)  # the old page stays up meanwhile, and must not be taken for the new one
+        if self.path in ("/slow", "/slower"):
+            time.sleep(1.2 if self.path == "/slow" else 6)  # the old page stays up meanwhile, and must not be taken for the new one
         self.send_response(200 if self.path in PAGES else 404)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -95,6 +97,8 @@ def main():
         step("back", "Paragraph number")
         step("open_url", "Message 0", url=f"{base}/chat")
         step("scroll", "Message 59", direction="bottom")
+        step("open_url", "TEXT:\nThe Road to Little Dribbling: More Notes", url=f"{base}/shelf")
+        step("press", "Here at last", screen=task.number, marks=[number("The Road to Little Dribbling: More Notes")])
         step("open_url", "Dead", url=f"{base}/short")
         step("type", "does not show that text", screen=task.number, mark=number("Code"), text="12345")
         step("press", "Nothing changed", wrong=True, screen=task.number, marks=[number("Dead")])
