@@ -1667,7 +1667,8 @@ class ChromeBridgeDaemon:
         if re.match(r"(?:please\s+)?(?:click|press|tap|select|hit|go\s+to|navigate\s+to|open|launch)\b", lower_q):
             agent = self.voice_agent_for(payload, needs_gemini=False)
             if hasattr(agent, "steer") and agent.start(q):
-                return {"ok": True, "intent": "agent_task", "spoken_response": "",
+                # "Open Notes" is done before anything could be said. Longer ones may take a while.
+                return {"ok": True, "intent": "agent_task", "spoken_response": "On it." if len(q.split()) > 5 else "",
                         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
         # Anything with more than one part goes to Gemini, not to the single-command rules below

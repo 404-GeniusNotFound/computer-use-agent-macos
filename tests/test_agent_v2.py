@@ -260,6 +260,19 @@ class TestChecks(unittest.TestCase):
                             "then_finish": {"say": "Sent.", "evidence": "I'll reach by 6"}})
         self.assertIsNone(task.result)
 
+    def test_clearing_what_is_already_clear_does_not_stop_a_list(self):
+        keys = mark(1, "All Clear"), mark(2, "4")
+        _, task, _ = begin(screen(*keys, text="0"), screen(*keys, text="0"), screen(*keys, text="4"))
+        task.call(*OPEN)
+        text, wrong = task.call("press", {"screen": task.number, "marks": [1, 2]})
+        self.assertFalse(wrong, text)
+
+    def test_an_address_is_asked_about_in_words(self):
+        for url, words in (("http://127.0.0.1:53457/signup", "open a page on this Mac."), ("https://www.example.com/account/log-out", "open example.com, at log out.")):
+            _, task, asked = begin(CHAT, answer="no")
+            task.call("open_url", {"url": url})
+            self.assertIn(words, asked[0])
+
     def test_a_result_that_was_cleared_and_came_back_is_new(self):
         keys = mark(1, "All Clear"), mark(2, "Equals")
         old, cleared = screen(*keys, text="816"), screen(*keys, text="0")

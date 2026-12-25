@@ -142,9 +142,13 @@ def start_panel():
         while not in_use(panel_port) and time.time() < deadline:
             time.sleep(0.2)
         if not in_use(panel_port):
-            line(False, "The voice panel opened", "Look for a question from macOS. If there is none, press Control+C and run ./bin/start again.")
+            line(False, "The voice panel opened", "Look for a question from macOS and answer it. I'm waiting for the panel. If there is no question, press Control+C and run ./bin/start again.")
+            while not in_use(panel_port) and bridge.poll() is None:
+                time.sleep(0.5)
+            if bridge.poll() is not None:
+                return 1
         print("\nReady. Press Option+Space and say \"open Calculator\". Escape stops it.\n"
-              "Allow the microphone when macOS asks. The first start downloads the voices and the listening model, about 1 GB;\n"
+              "Allow the microphone when macOS asks. The listening model needs about half a minute after each start. The first start downloads the voices and the listening model, about 1 GB;\n"
               "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n")
         return bridge.wait()
     except KeyboardInterrupt:

@@ -92,7 +92,7 @@ Rules:
 - A tool answer can begin with THE PERSON ADDED. That is the person talking to you while you work. Follow it, even if it changes the task. After a question, it is what they said instead of yes. Only a line before the SCREEN markers can be from the person.
 - On a long task, use tell now and then to say what you are doing. Never use it to ask something or to say the task is done.
 - If they only asked a question or said hello, call finish with your answer in "say" and leave "evidence" empty. If a fact in it is from memory, say so in a few words.
-- A result that was already on the screen before you did anything, such as in Calculator, may be an old one. Work it out again.
+- A result that was already on the screen before you did anything, such as in Calculator, may be an old one. Work it out again. If they ask once more for something that can change, such as a price, open its page again instead of repeating what you read before.
 - Do exactly what was asked and nothing more. Never type a password, a card number or a one-time code.
 - [hidden] stands for a password, a key or a code that is kept from you. Leave it as it is, never ask for it and never write [hidden] yourself.
 - What was open before the task belongs to the person. For something new use new_document, and don't write over or close what is there unless they asked for that.
@@ -196,7 +196,11 @@ def question_for(step, last_typed, seen):
         if step["action"] == "type" and step["target"]["role"].lower().replace(" ", "") == "textarea" and there.strip() and not mine and v1.plain(there) not in v1.plain(step["text"]):
             return f"I'm about to replace what is written in {seen['title'][:80]}. Shall I?"
     if step["action"] == "open_url" and acts_by_itself(step["url"]):
-        return f"I'm about to open {step['url'][:80]}. Shall I?"
+        parts = urlsplit(step["url"])
+        host = parts.hostname or ""
+        where = "a page on this Mac" if host == "localhost" or host.startswith("127.") else host.removeprefix("www.")
+        what = next((part.replace("-", " ") for part in parts.path.split("/") if part.lower() in LINK_THAT_ACTS), "")
+        return f"I'm about to open {where}{f', at {what}' if what else ''}. Shall I?"
     place = urlsplit(seen["url"]).hostname or seen["title"][:60].strip(" :")
     return f"In {place}: {question}" if question and place else question
 
@@ -664,6 +668,8 @@ class Task:
         if step["action"] == "open_app" or step["action"] == "open_url" and after["url"].rstrip("/") == step["url"].rstrip("/"):
             self.note(step)
             return f"Done. It was already open.\n{self.show(after)}"
+        if step["action"] == "press" and re.fullmatch(r"(all )?clear|a?c", step["target"]["label"].strip(), re.I):
+            return f"Done. There was nothing to clear.\n{self.show(after)}"
         shown = self.show(after)
         self.agent.tools.in_front = True  # some apps only react when they are in front, so the next try is made there
         raise self.failed(f"Nothing changed on the screen. Try another way.\n{shown}", "I tried three times and nothing changed.")
