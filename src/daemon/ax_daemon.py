@@ -389,13 +389,17 @@ class AXDaemon:
                 del self._pids[app_name]
         # The program inside the app comes first. The name alone also fits helpers, such as CalendarAgent for Calendar.
         exact = re.escape(app_name)
-        for search in (['-f', f'/{exact}\\.app/Contents/MacOS/'], ['-ix', exact], ['-i', exact]):
+        inside = f'/{exact}\\.app/Contents/MacOS/'
+        for search in (['-f', inside], ['-ix', exact], ['-i', exact]):
             try:
-                out = subprocess.run(['pgrep', *search], capture_output=True, text=True, timeout=2).stdout
+                found = subprocess.run(['pgrep', *search], capture_output=True, text=True, timeout=2).stdout.split()
+                if found and search[0] == '-f':  # it also finds commands that only mention the app, so look at the program itself
+                    listed = subprocess.run(['ps', '-o', 'pid=,comm=', '-p', ','.join(found)], capture_output=True, text=True, timeout=2).stdout
+                    found = [line.split()[0] for line in listed.splitlines() if re.search(inside, line)]
             except (OSError, subprocess.SubprocessError):
                 continue
-            if out.split():
-                self._pids[app_name] = int(out.split()[0])
+            if found:
+                self._pids[app_name] = int(found[0])
                 return self._pids[app_name]
         return 0
 

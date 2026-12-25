@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -138,6 +139,15 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
         agent, task, _ = self.in_app(window("TextEdit: Plans", mark(1, "Page", "TextArea", "[hidden]")), window("TextEdit: Open"))
         self.assertTrue(task.call("type", {"screen": task.number, "mark": 1, "text": "Buy milk"})[1])
         self.assertEqual(agent.tools.done, [])
+
+
+class TestWhichProgram(unittest.TestCase):
+    def test_a_command_that_only_mentions_the_app_is_not_the_app(self):
+        from daemon.ax_daemon import AXDaemon
+        inside = "/Calculator.app/Contents/MacOS/"
+        listed = {"pgrep": "41\n52\n", "ps": f"   41 /bin/zsh\n   52 /System/Applications{inside}Calculator\n"}
+        with patch("daemon.ax_daemon.subprocess.run", lambda command, **_: subprocess.CompletedProcess(command, 0, listed[command[0]], "")):
+            self.assertEqual(AXDaemon.get_pid_for_name(SimpleNamespace(_pids={}), "Calculator"), 52)
 
 
 class TestChecks(unittest.TestCase):

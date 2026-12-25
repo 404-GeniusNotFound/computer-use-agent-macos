@@ -2115,6 +2115,7 @@ def main():
 
     daemon = ChromeBridgeDaemon(host=args.host, port=args.port)
     print(f"🌐 Antigravity-OS Chrome Bridge Daemon listening on ws://{args.host}:{args.port} and http://{args.host}:{args.port}...")
+    daemon.voice_agent_for({})  # starts Gemini now, which would otherwise add seconds to the first request
     try:
         daemon.start(background=False)
     except KeyboardInterrupt:
