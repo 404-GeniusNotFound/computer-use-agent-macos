@@ -13,8 +13,18 @@ bridge() { pgrep -f "$PWD/plugin/server/bridge_daemon.py" || true; }
 for place in "bin/Mac Agent.app" "$(mktemp -d)/Mac Agent.app"; do  # where it was built, and moved elsewhere
     [ -d "$place" ] || ditto "bin/Mac Agent.app" "$place"
     open "$place"
-    for _ in $(seq 60); do [ -n "$(bridge)" ] && grep -q "listening on" "$LOG" 2>/dev/null && break; sleep 1; done
-    [ -n "$(bridge)" ] || { echo "The agent did not start"; cat "$LOG"; ps -axo pid,ppid,command | grep -i "macagent\|start.py\|bridge_daemon" ; exit 1; }
+    ready=""
+    for _ in $(seq 60); do
+        port="$(sed -n 's/.*"panel": \([0-9]*\).*/\1/p' "$LOG" 2>/dev/null | tail -1)"
+        if [ -n "$port" ] && grep -q '"ready"' "$LOG" && curl -sf -m 1 "http://127.0.0.1:$port/status" >/dev/null; then ready=1; break; fi
+        sleep 1
+    done
+    if [ -z "$ready" ]; then
+        echo "The app is not ready"; cat "$LOG"
+        ps -axo pid,ppid,command | grep -i "macagent\|start.py\|bridge_daemon"
+        sample MacAgent 1 2>/dev/null | sed -n "/Call graph/,/Total number/p" | cut -c1-200 | head -120
+        exit 1
+    fi
     echo "Started by $place"
     open "$place"  # a second click must not start a second one
     sleep 2

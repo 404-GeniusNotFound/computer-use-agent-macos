@@ -765,10 +765,12 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         self.currentSpeechEngine = initialConfig.speechEngine
         speechRecognizer?.delegate = self
 
-        // Pre-warm audio engine hardware and queues to eliminate startup hesitation
-        let inputNode = audioEngine.inputNode
-        _ = inputNode.outputFormat(forBus: 0)
-        audioEngine.prepare()
+        // Pre-warm the audio hardware, so that listening starts without a pause. Not before the microphone is allowed:
+        // touching it then makes macOS ask, and the whole panel would wait for the answer.
+        if Permissions.microphone {
+            _ = audioEngine.inputNode.outputFormat(forBus: 0)
+            audioEngine.prepare()
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -1908,6 +1910,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var controlTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if AgentProcess.needed {  // first, because it takes the longest
+            AgentProcess.shared.onNews = { [weak self] news in self?.hear(news) }
+            commandPanel.show(notice: "Starting. This takes a few seconds.")
+            AgentProcess.shared.start()
+        }
         PhononVoice.shared.start()
         if HUDConfigManager.shared.config.speechEngine == OpenEars.engineName { OpenEars.shared.start() }
         // Run as accessory (no dock icon, never steals main focus)
@@ -1930,11 +1937,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self.commandPanel.show(answer: text)
             if !self.lastWasTyped { LocalTTSManager.shared.speak(text) }
         }
-        if AgentProcess.needed {
-            AgentProcess.shared.onNews = { [weak self] news in self?.hear(news) }
-            commandPanel.show(notice: "Starting. This takes a few seconds.")
-            AgentProcess.shared.start()
-        } else {
+        if !AgentProcess.needed {
             server.start(port: getenv("HUD_PORT").flatMap { UInt16(String(cString: $0)) } ?? 8767)
         }
 
@@ -2141,8 +2144,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.panel.updateWaveform(level: rms)
         }
 
-        SpeechRecognizerManager.shared.requestAuthorization { authorized in
-            if !authorized {
+        Permissions.askForVoice {
+            if !Permissions.speech {
                 print("[HUD] Speech authorization pending or denied")
             }
         }
