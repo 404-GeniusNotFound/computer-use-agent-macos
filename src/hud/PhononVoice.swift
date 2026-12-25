@@ -32,6 +32,11 @@ final class PhononVoice: @unchecked Sendable {
 
     private init() {
         choice = PhononVoice.isSelfTest ? "" : (UserDefaults.standard.string(forKey: PhononVoice.defaultsKey) ?? PhononVoice.names[0])
+    }
+
+    /// Only the helper's thread calls this. The Mac's sound system can take long to answer, and the panel must not wait for it.
+    private func connectPlayer() {
+        guard player.engine == nil else { return }
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
     }
@@ -122,6 +127,7 @@ final class PhononVoice: @unchecked Sendable {
             guard let head = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
 
             if head["ready"] != nil {
+                connectPlayer()
                 lock.lock(); ready = true; lock.unlock()
                 print("[HUD] Phonon voice ready (\(choice))")
                 continue
