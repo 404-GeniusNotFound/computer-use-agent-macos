@@ -101,6 +101,31 @@ class TestSeeingAndShowing(unittest.TestCase):
         tools, _ = self.around('ASN:0x0-0x2-"Terminal": ASN:0x0-0x4-"1Password": ASN:0x0-0x3-"Notes":')
         self.assertEqual(tools.app, "Notes")  # not a terminal and not a password app
 
+    def test_the_window_in_front_that_may_not_be_read_is_named(self):
+        agent, task, _ = begin(window("Notes: Plans"))
+        agent.tools.app = "Chrome"
+        def look_around():
+            agent.tools.surface, agent.tools.app = "app", "Notes"
+            return ["Terminal", "Notes"]
+        agent.tools.look_around = look_around
+        text, wrong = task.call("look_around", {})
+        self.assertFalse(wrong, text)
+        self.assertIn("In front: Terminal, which you may not read", text)
+        self.assertIn("Behind it: Notes.", text)
+
+    def test_without_the_permission_a_website_task_goes_on(self):
+        agent, task, _ = begin(window("Shop"))
+        agent.tools.surface, agent.tools.app = "web", "Chrome"
+
+        def look_around():
+            agent.tools.surface, agent.tools.app = "app", "Notes"
+            raise v2.NotAllowed("macOS doesn't let me control Notes yet.")
+        agent.tools.look_around = look_around
+        text, wrong = task.call("look_around", {})
+        self.assertTrue(wrong)
+        self.assertIn("go on with open_url", text)
+        self.assertEqual((agent.tools.surface, agent.tools.app, task.result), ("web", "Chrome", None))
+
     def test_gemini_is_told_what_came_before_when_it_starts_again(self):
         agent, _, _ = begin()
         self.assertEqual(agent.before_this(), "")
@@ -129,8 +154,11 @@ class TestSeeingAndShowing(unittest.TestCase):
             self.assertEqual(went, [])
             tools.visible = True
             tools.look()
-            tools.press(key)
+            tools.apps_in_order = lambda: ["Notes", "Calculator"]
+            with patch.object(tools, "call", wraps=tools.call) as call:
+                tools.press(key)
         self.assertEqual([(w["x"], w["y"]) for w in went], [(120.0, 300.0)])
+        self.assertEqual(call.call_args_list[0].args, ("launch_app",))  # in front first, so that the cursor is over the right window
 
 
 class TestWhatThePersonHadOpen(unittest.TestCase):
@@ -868,6 +896,20 @@ class TestWithStandInCli(unittest.TestCase):
         self.assertNotIn("press Send", agent.tools.done)
         self.assertIsNotNone(process.poll())
         self.assertFalse(os.path.exists(folder))
+
+    def test_the_hook_ends_the_turn_only_after_the_task(self):
+        with patch.dict(os.environ, {"MAC_AGENT_QUICK_END": "1"}):
+            agent, _, _ = self.start({"turns": [[{"tool": "finish", "with": {"say": "Hello."}}]]})
+            agent.start("hello")
+            agent.thread.join(10)
+        folder = agent.brain.folder.name
+        hook = json.loads(Path(folder, ".agents/hooks.json").read_text())["end-with-the-task"]["PreInvocation"][0]["command"]
+
+        def told():
+            return json.loads(subprocess.run(["sh", "-c", hook], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(told(), {"terminationBehavior": "terminate"})
+        agent.brain.task_ended(False)
+        self.assertEqual(told(), {})
 
     def test_a_follow_up_keeps_the_conversation_also_after_a_task_that_could_not_be_done(self):
         hello = [{"tool": "finish", "with": {"say": "Hello."}}]

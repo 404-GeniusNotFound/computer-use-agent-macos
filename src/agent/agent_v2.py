@@ -24,6 +24,7 @@ import platform
 import plistlib
 import queue
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -359,8 +360,14 @@ class Tools(v1.Tools):
         if not self.visible or not self.pointer:
             return
         try:
-            place = self.in_chrome(self.chrome.place, mark) if self.surface == "web" else self.places.get(mark["id"])
-        except ToolError:
+            if self.surface == "web":
+                self.in_chrome(self.chrome.raise_page)  # or the cursor would move over another window
+                place = self.in_chrome(self.chrome.place, mark)
+            else:
+                if self.apps_in_order()[:1] != [self.app]:
+                    self.call("launch_app", app_name=self.app, activate=True)
+                place = self.places.get(mark["id"])
+        except (ToolError, OSError, subprocess.SubprocessError):
             return
         if place:
             seconds = NEXT_KEY if time.time() - self.pointed < 1.5 else GLIDE
@@ -368,11 +375,15 @@ class Tools(v1.Tools):
                 time.sleep(seconds)
             self.pointed = time.time()
 
-    def look_around(self):
-        """Work on in the window that the person has in front. Returns the names of the apps that are open, that one first."""
+    def apps_in_order(self):
+        """The names of the apps that are open, the one in front first."""
         told = subprocess.run(["lsappinfo", "visibleProcessList"], capture_output=True, text=True, timeout=5, check=False).stdout
         names = [name.replace("_", " ") for name in re.findall(r'"([^"]+)"', told)]
-        names = [name for name in dict.fromkeys(names) if name != "Mac Agent"]
+        return [name for name in dict.fromkeys(names) if name != "Mac Agent"]
+
+    def look_around(self):
+        """Work on in the window that the person has in front. Returns the names of the apps that are open, the one in front first."""
+        names = self.apps_in_order()
         front = next((name for name in names if SETTINGS.fullmatch(name) or not (v1.BLOCKED_APPS.search(name) or MORE_BLOCKED_APPS.search(name))), "")
         if not front:
             raise ToolError("No window is open that I may read.")
@@ -570,6 +581,8 @@ class Task:
 
     def end(self, worked, message):
         self.result = self.result or (worked, message)
+        if hasattr(self.agent.brain, "task_ended"):
+            self.agent.brain.task_ended()
         return "The task has ended. Do nothing more."
 
     def failed(self, message, give_up_message):
@@ -628,14 +641,20 @@ class Task:
         if name == "editor":
             return self.edit(given.get("items"))
         if name == "look_around":
+            tools = self.agent.tools
+            earlier = tools.surface, tools.app
             try:
-                names = self.agent.tools.look_around()
-                self.agent.show(text=f"Looking at {self.agent.tools.app}")
+                names = tools.look_around()
+                self.agent.show(text=f"Looking at {tools.app}")
                 seen = self.agent.look_settled()
+            except NotAllowed as error:  # a question about a website can go on without it
+                tools.surface, tools.app = earlier
+                raise Refused(f"{error} That is only about apps. If websites are enough for this task, go on with open_url. Otherwise call give_up with this reason.") from None
             except (OSError, subprocess.SubprocessError):
                 raise ToolError("The open windows could not be read.") from None
             self.record.append({"action": "open_app", "app": self.agent.tools.app})
-            return f"In front: {self.agent.tools.app}. Open apps: {self.own_words(', '.join(names)[:600])}\n{self.show(seen)}"
+            front = f"In front: {tools.app}." if names[0] == tools.app else f"In front: {names[0]}, which you may not read; tell the person if they mean that one. Behind it: {tools.app}."
+            return f"{front} Open apps: {self.own_words(', '.join(names)[:600])}\n{self.show(seen)}"
         if name in ("finish", "give_up") and not self.agent.notes.empty():
             raise Refused(f"Not ended yet, because the person has just said something.\n{self.show(self.seen)}")
         if name == "finish":
@@ -874,6 +893,22 @@ class Antigravity:
                             "deny": ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]},
         }
 
+    @staticmethod
+    def hooks(folder):
+        """After finish or give_up, Gemini would be asked once more only to say goodbye. This hook of Antigravity's ends the turn before that."""
+        ended = shlex.quote(os.path.join(folder, "ended"))
+        look = f"""if [ -e {ended} ]; then echo '{{"terminationBehavior":"terminate"}}'; else echo '{{}}'; fi"""
+        return json.dumps({"end-with-the-task": {"PreInvocation": [{"type": "command", "command": look, "timeout": 5}]}})
+
+    def task_ended(self, ended=True):
+        """Tell the hook. The next message to Gemini starts a new turn."""
+        if self.folder:
+            mark = Path(self.folder.name, "ended")
+            try:
+                mark.touch() if ended else mark.unlink(missing_ok=True)
+            except OSError:
+                pass  # then Gemini says goodbye, as it did before
+
     def agent_file(self, socket_path):
         relay = json.dumps(str(Path(__file__).resolve().parent / "mac_tools.py"))
         catalog = "\n".join(f"- {t['name']}: {t['description']} Arguments: {json.dumps(t['inputSchema']['properties'])}" for t in self.tools)
@@ -911,6 +946,8 @@ The tools of the "{SERVER}" server:
             agent = Path(folder, ".agents/agents", AGENT, "agent.md")
             agent.parent.mkdir(parents=True)
             agent.write_text(self.agent_file(os.path.join(folder, "s")))
+            if os.environ.get("MAC_AGENT_QUICK_END") == "1":
+                Path(folder, ".agents/hooks.json").write_text(self.hooks(folder))
             self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.server.bind(os.path.join(folder, "s"))
             self.server.listen()
@@ -981,6 +1018,7 @@ The tools of the "{SERVER}" server:
 
     def send(self, text):
         self.start()
+        self.task_ended(False)
         self.trouble = ""
         try:
             self.process.stdin.write(json.dumps({"event": "user", "message": {"role": "user", "content": text}}) + "\n")

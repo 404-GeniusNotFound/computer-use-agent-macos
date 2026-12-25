@@ -409,6 +409,10 @@ class Chrome:
             x, y, page = x + corner[0], y + corner[1], page.parent
         return page, x, y
 
+    def raise_page(self):
+        """Bring the page it is working on to the front, and Chrome with it."""
+        self.send("Page.bringToFront", self.page.session)
+
     def place(self, mark):
         """Where a control is on the whole screen, for showing a cursor there. None for a tab or a dialog."""
         if "accept" in mark or mark.get("tab"):
