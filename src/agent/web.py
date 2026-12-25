@@ -400,6 +400,14 @@ class Chrome:
             x, y, page = x + corner[0], y + corner[1], page.parent
         return page, x, y
 
+    def place(self, mark):
+        """Where a control is on the whole screen, for showing a cursor there. None for a tab or a dialog."""
+        if "accept" in mark or mark.get("tab"):
+            return None
+        page, x, y = self.aim(mark)
+        left, top, wide, high, inner_wide, inner_high = self.run("[screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight]", page)
+        return left + (wide - inner_wide) / 2 + x, top + high - inner_high + y
+
     def press(self, mark):
         if "accept" in mark:
             self.send("Page.handleJavaScriptDialog", mark["page"], accept=mark["accept"])

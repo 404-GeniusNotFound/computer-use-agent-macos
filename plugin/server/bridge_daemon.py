@@ -1120,6 +1120,21 @@ class ChromeBridgeDaemon:
                 self._send_http_response(sock, status_code, "OK" if status_code == 200 else "Bad Request", res)
                 return
 
+            # The plan of the Google account that Antigravity is signed in to
+            if method == "GET" and path == "/api/plan":
+                agent = self.voice_agent_for({})
+                left = agent.brain.left() if hasattr(agent, "switch_account") else []
+                self._send_http_response(sock, 200, "OK", {"ok": bool(left), "left": [{"window": window, "share": share} for window, share in left]})
+                return
+            if method == "POST" and path == "/api/switch-account":
+                agent = self.voice_agent_for({}, needs_gemini=False)
+                if not hasattr(agent, "switch_account"):
+                    self._send_http_response(sock, 200, "OK", {"ok": False})
+                    return
+                threading.Thread(target=lambda: agent.notice(agent.switch_account()), daemon=True).start()  # signing in takes as long as the person needs
+                self._send_http_response(sock, 200, "OK", {"ok": True})
+                return
+
             # GET /hud/status
             if method == "GET" and path == "/hud/status":
                 res = self.get_hud_status()
@@ -1885,8 +1900,14 @@ class ChromeBridgeDaemon:
             if not agent.brain.available() and not hasattr(agent, "steer"):
                 return None
             self.voice_agent = agent
+            if hasattr(agent, "notice"):
+                agent.notice = lambda text: voice_agent.panel("/notice", text=text)
+            if hasattr(agent.tools, "pointer"):
+                agent.tools.pointer = lambda **where: voice_agent.panel("/cursor", **where)
             if agent.brain.available():
                 threading.Thread(target=getattr(agent, "warm", agent.brain.start), daemon=True).start()  # warm Gemini up for the first task
+        if "visible" in payload and hasattr(self.voice_agent.tools, "visible") and not self.voice_agent.busy():
+            self.voice_agent.tools.visible = bool(payload["visible"])
         if needs_gemini and not self.voice_agent.brain.available():
             return None
         return self.voice_agent

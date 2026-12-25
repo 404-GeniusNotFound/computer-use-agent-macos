@@ -69,6 +69,11 @@ FIRST_FIND = re.compile(r"\b(find|look up|search|check|read|get|copy|calculate|w
 WENT_WRONG = re.compile(r"\b(not|error|errors|fail(ed|ure)?|invalid|required|try again|wrong|unable|could ?n.t|can.?t|denied|unsaved)\b", re.I)
 MORE_BLOCKED_APPS = re.compile(r"kitty|ghostty|alacritty|wezterm|\bhyper\b|\btabby\b", re.I)
 
+SETTINGS = re.compile(r"(?:mac(?:os)? )?(?:system )?(?:settings|preferences)", re.I)  # may be opened and read, see settings_refusal
+PRIVATE_SETTINGS = re.compile(r"privacy|security|password|touch id|passkey|login|users|account|family|sharing|wallet|profiles|device management|lock screen|filevault|access", re.I)
+MOVES_AROUND = {"row", "cell", "outlinerow", "statictext", "link", "tab", "radiobutton"}  # in System Settings these open a page and change nothing
+GLIDE, NEXT_KEY = 0.3, 0.1  # seconds that the cursor takes to a control, and to the next one of a list
+
 SITES = {"youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "google": "https://www.google.com", "whatsapp": "https://web.whatsapp.com",
          "google maps": "https://www.google.com/maps", "google calendar": "https://calendar.google.com", "google drive": "https://drive.google.com",
          "github": "https://github.com", "linkedin": "https://www.linkedin.com", "wikipedia": "https://www.wikipedia.org"}
@@ -81,9 +86,10 @@ How to work:
 1. Open what you need with open_app or open_url. Use a website when the app is not installed.
 2. Each tool answers with the screen as it is now: its number, its controls and its text. Pass that screen number to press and type, with the number of the control.
 3. Read the new screen after every step. If nothing changed, try another way. Every call costs the person two or three seconds, so make as few as you can: send all steps that you already know on one screen together with steps, and use then_finish with the last one.
-4. A task can go through several apps and sites. Note what you need from one screen before you leave it. A link may open a new tab: the other tabs are listed as "browser tab" controls.
-5. When the screen shows that the task is finished, call finish. Copy the exact words that prove it into "evidence", in one unbroken piece, and tell the person the result in "say".
-6. If it can't be done, for example because a sign-in is needed, call give_up and say why.
+4. When the person speaks of their screen, of "this" or of a window that is open, call look_around first. Then open_app also reaches the other apps it lists. Never say what you can or can't see before you have looked.
+5. A task can go through several apps and sites. Note what you need from one screen before you leave it. A link may open a new tab: the other tabs are listed as "browser tab" controls.
+6. When the screen shows that the task is finished, call finish. Copy the exact words that prove it into "evidence", in one unbroken piece, and tell the person the result in "say".
+7. If it can't be done, call give_up and say why. If a site needs a sign-in, leave its page open and ask the person to sign in there once, in that window, and then to say "go on".
 
 Rules:
 - Every task ends with finish or give_up. Never end with an ordinary message.
@@ -120,6 +126,7 @@ THEN_FINISH = {"type": "object", "required": ["say", "evidence"], "additionalPro
                               "If none appears you get the screen as usual."}
 TOOLS = [
     tool("look", "Read the screen again without changing anything."),
+    tool("look_around", "See the window that the person has in front of them now, and which other apps are open."),
     tool("open_app", "Open or switch to a Mac app, for example Calculator or Notes. Chrome goes back to the web pages you had open, as you left them.", ["app"], app=TEXT),
     tool("new_document", "Start a new, empty document, note or window in a Mac app, such as TextEdit, and write text in it if you give any. Opens the app if needed.", ["app"], app=TEXT, text=TEXT, then_finish=THEN_FINISH),
     tool("open_url", "Open a full https address in the agent's own Chrome.", ["url"], url=TEXT),
@@ -159,8 +166,27 @@ def explain(said):
     return ""
 
 
+def installed_apps():
+    """Version 1 leaves System Settings out. Here it can be looked at."""
+    apps = v1.installed_apps()
+    return apps + ", System Settings" if Path("/System/Applications/System Settings.app").exists() else apps
+
+
+def settings_refusal(step, seen):
+    """System Settings can be read. Its privacy and account pages are where someone would give this agent more power, so it changes nothing there."""
+    if not seen["title"].startswith("System Settings") or step["action"] not in ("press", "type"):
+        return ""
+    page = seen["title"].partition(":")[2]
+    moves = step["action"] == "press" and step["target"]["role"].lower().replace(" ", "") in MOVES_AROUND
+    if not moves and (PRIVATE_SETTINGS.search(page) or PRIVATE_SETTINGS.search(step["target"]["label"])):
+        return "I don't change privacy, password or account settings. Please do that part yourself."
+    return ""
+
+
 def refusal(step):
     """Things the agent never does, whoever asks."""
+    if step["action"] == "open_app" and SETTINGS.fullmatch(step["app"]):
+        return ""
     if step["action"] == "open_app" and MORE_BLOCKED_APPS.search(step["app"]):
         return f"I don't open {step['app']} by voice."
     if step["action"] == "type" and SECRET_FIELD.search(step["target"]["label"]):
@@ -192,7 +218,9 @@ def question_for(step, last_typed, seen):
     if not question and step["action"] == "press":
         label = step["target"]["label"].replace("’", "'")
         everything = " ".join([seen["title"], seen["text"]] + [m["label"] for m in seen["marks"]]).replace("’", "'")
-        if MORE_RISKY.search(label) or AGREE.search(label) and NO_WAY_BACK.search(everything):
+        if seen["title"].startswith("System Settings") and step["target"]["role"].lower().replace(" ", "") not in MOVES_AROUND:
+            question = f"I'm about to change {label[:60] or 'something'}. Shall I?"
+        elif MORE_RISKY.search(label) or AGREE.search(label) and NO_WAY_BACK.search(everything):
             question = f"I'm about to press {label[:60]}. Shall I?"
     if not question and not seen["url"] and step["target"]:
         there = step["target"]["value"]
@@ -288,6 +316,9 @@ class Tools(v1.Tools):
         super().__init__()
         self.chrome = web.Chrome(v1.CHROME_PORT)
         self.in_front = False  # only an app that the person named comes to the front. The rest is done behind what they are doing
+        self.visible = False  # True: everything is done in front, with a cursor that shows where
+        self.pointer = None  # called with x, y, seconds and what it does there
+        self.places, self.pointed = {}, 0.0
 
     def in_chrome(self, act, *given):
         try:
@@ -313,8 +344,37 @@ class Tools(v1.Tools):
                 time.sleep(0.3)
         self.surface, self.app = "web", "Chrome"
         self.in_chrome(self.chrome.open, url)
+        if self.visible:
+            self.in_chrome(self.chrome.show)
+
+    def point(self, mark, doing="press"):
+        """Move the cursor that the person sees to a control. Their own mouse stays where it is. A cursor that can't be shown stops nothing."""
+        if not self.visible or not self.pointer:
+            return
+        try:
+            place = self.in_chrome(self.chrome.place, mark) if self.surface == "web" else self.places.get(mark["id"])
+        except ToolError:
+            return
+        if place:
+            seconds = NEXT_KEY if time.time() - self.pointed < 1.5 else GLIDE
+            if self.pointer(x=place[0], y=place[1], seconds=seconds, doing=doing):
+                time.sleep(seconds)
+            self.pointed = time.time()
+
+    def look_around(self):
+        """Work on in the window that the person has in front. Returns the names of the apps that are open, that one first."""
+        told = subprocess.run(["lsappinfo", "visibleProcessList"], capture_output=True, text=True, timeout=5, check=False).stdout
+        names = [name.replace("_", " ") for name in re.findall(r'"([^"]+)"', told)]
+        names = [name for name in dict.fromkeys(names) if name != "Mac Agent"]
+        front = next((name for name in names if SETTINGS.fullmatch(name) or not (v1.BLOCKED_APPS.search(name) or MORE_BLOCKED_APPS.search(name))), "")
+        if not front:
+            raise ToolError("No window is open that I may read.")
+        self.surface, self.app = "app", front
+        return names
 
     def open_app(self, app):
+        if SETTINGS.fullmatch(app):
+            app = "System Settings"
         if re.fullmatch(r"(the )?(google )?(chrome|browser)", app, re.I) and self.chrome.connect():
             self.surface, self.app = "web", "Chrome"  # back to the pages it was working on
             return self.in_chrome(self.chrome.show if self.in_front else self.chrome.pick_visible)
@@ -327,6 +387,7 @@ class Tools(v1.Tools):
         self.call("launch_app", app_name=app, activate=True)
 
     def press(self, mark):
+        self.point(mark)
         if self.surface == "web":
             return self.in_chrome(self.chrome.press, mark)
         self.call("native_app_actuate", action="press", app_name=self.app, mark_id=mark["id"], stay_behind=not self.in_front)
@@ -336,6 +397,7 @@ class Tools(v1.Tools):
         self.call("native_app_actuate", action="new_document", app_name=self.app)
 
     def type(self, mark, text):
+        self.point(mark, "type")
         return self.in_chrome(self.chrome.type, mark, text) if self.surface == "web" else super().type(mark, text)
 
     def enter(self):
@@ -350,7 +412,10 @@ class Tools(v1.Tools):
         limit.daemon = True
         limit.start()
         try:
-            return super().call(name, **arguments)
+            answer = super().call(name, **arguments)
+            if name == "inspect_ui":
+                self.places = {m["mark_id"]: m.get("center") for m in (answer[0].get("structuredContent") or {}).get("marks", [])}
+            return answer
         except (OSError, ValueError):
             raise ToolError("The tools stopped.") from None
         finally:
@@ -552,6 +617,15 @@ class Task:
             return f"It is already open.\n{self.show(self.seen)}"
         if name == "look":
             return self.show(self.agent.look_settled())
+        if name == "look_around":
+            try:
+                names = self.agent.tools.look_around()
+                self.agent.show(text=f"Looking at {self.agent.tools.app}")
+                seen = self.agent.look_settled()
+            except (OSError, subprocess.SubprocessError):
+                raise ToolError("The open windows could not be read.") from None
+            self.record.append({"action": "open_app", "app": self.agent.tools.app})
+            return f"In front: {self.agent.tools.app}. Open apps: {self.own_words(', '.join(names)[:600])}\n{self.show(seen)}"
         if name in ("finish", "give_up") and not self.agent.notes.empty():
             raise Refused(f"Not ended yet, because the person has just said something.\n{self.show(self.seen)}")
         if name == "finish":
@@ -618,6 +692,9 @@ class Task:
     def take(self, step, more=False):
         """Refuse, ask, act, and look again, in that order. With more steps to come, it goes on as soon as something has changed."""
         if never := refusal(step):
+            self.end(False, never)
+            raise Refused(f"Not allowed: {never} The task has ended.")
+        if never := settings_refusal(step, self.seen):
             self.end(False, never)
             raise Refused(f"Not allowed: {never} The task has ended.")
         if step["action"] == "type" and (private.HIDDEN in step["text"] or private.HIDDEN in step["target"]["value"]):
@@ -783,7 +860,7 @@ mcpServers:
     args: [{relay}, {json.dumps(socket_path)}]
 ---
 
-{self.rules.replace("INSTALLED", v1.installed_apps() or "unknown")}
+{self.rules.replace("INSTALLED", installed_apps() or "unknown")}
 
 The tools of the "{SERVER}" server:
 {catalog}
@@ -945,6 +1022,23 @@ The tools of the "{SERVER}" server:
         last = next((line.strip() for line in reversed("\n".join(said).splitlines()) if line.strip()), "")
         return RuntimeError(f"Antigravity stopped. {last[:200]}".strip())
 
+    def left(self):
+        """How much of each limit is left, such as [("5-hour", 0.97)]. Empty if this version of Antigravity can't say."""
+        try:
+            told = subprocess.run([self.command, "usage", "--json"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL).stdout
+            return [(str(bucket["window"]), float(bucket["remaining_fraction"])) for group in json.loads(told)["command"]["data"]["groups"] for bucket in group["buckets"]]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return []
+
+    def sign_in_again(self):
+        """The official sign-out and sign-in of the CLI, which opens Google's page in the browser. True if someone is signed in afterwards."""
+        self.close()
+        try:
+            subprocess.run([self.command, "logout"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL, check=False)
+            return subprocess.run([self.command, "login"], capture_output=True, timeout=300, stdin=subprocess.DEVNULL, check=False).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def usage(self):
         """How much of the plan's limit is left, as Antigravity reports it, or '' if this version of it can't say."""
         try:
@@ -994,6 +1088,8 @@ class AgentV2(v1.VoiceAgent):
         self.notes = queue.Queue()  # what the person said while a task was running
         self.screen_number = 0
         self.tasks, self.last_end, self.turn_open = 0, 0.0, False  # the conversation so far
+        self.earlier = []  # the last requests and what came of them, for when Gemini has to start again
+        self.notice, self.checked_plan = (lambda text: None), 0.0  # notice(text) tells the person something about their plan
         super().__init__(say, ask, tools=tools or Tools(), brain=brain or Antigravity(self.tool_call), log=log, settle=settle)
 
     def tool_call(self, name, arguments):
@@ -1095,23 +1191,53 @@ class AgentV2(v1.VoiceAgent):
     # One conversation can hold several tasks
 
     def _run_and_report(self, task):
-        ok = False
+        ok = broke = False
         self.show(text="Thinking")
         try:
             ok, message = self.run(task)
         except Stopped:
-            message = "Okay, I stopped."
+            message, broke = "Okay, I stopped.", True
         except Exception as error:
+            broke = True
             message = "Okay, I stopped." if self.stopping.is_set() else str(error) if isinstance(error, Unavailable) else f"Something went wrong. {error}"
-        if not ok:
-            self.forget()  # a task that went wrong should not colour the next one
+        if broke:
+            self.forget()  # nobody knows how far it got. What was said is kept in `earlier`
         self.log(f"[agent] {'done' if ok else 'not done'}: {message}")
+        self.earlier = [*self.earlier[-5:], (time.time(), private.mask(task)[:300], private.mask(message)[:300])]
         self.say(message)
         self.show(done=max(1.5, len(message) * 0.065))  # long enough to hear it
         try:
             self.brain.start()  # ready for the next task
         except (OSError, RuntimeError):
             pass
+        if hasattr(self.brain, "left") and time.time() - self.checked_plan > 900:
+            self.checked_plan = time.time()
+            threading.Thread(target=self.watch_plan, daemon=True).start()
+
+    def watch_plan(self):
+        """Say it in good time when little of the plan's limit is left."""
+        left = [(share, f"{share:.0%} of your {window} limit") for window, share in self.brain.left()]
+        if left and min(left)[0] <= 0.2:
+            self.notice(f"Only {min(left)[1]} is left on this Google account.")
+
+    def before_this(self):
+        """What was said before, for a Gemini that was started anew. It goes into the message, so "go on" still means something."""
+        recent = [(asked, came) for when, asked, came in self.earlier if time.time() - when < REMEMBER_SECONDS]
+        return "EARLIER IN THIS CONVERSATION, for context only. Don't do these again unless asked:\n" + "\n".join(
+            f"- They said: {asked}\n  You answered: {came}" for asked, came in recent) + "\n\n" if recent else ""
+
+    def switch_account(self):
+        """Sign out and open Google's own sign-in. No sign-in is stored or copied here. Returns what to tell the person."""
+        if self.busy():
+            return "I'm still working. Ask me again when I'm done."
+        self.forget()
+        self.earlier = []
+        worked = self.brain.sign_in_again()
+        try:
+            self.brain.start()
+        except (OSError, RuntimeError):
+            pass
+        return "You're signed in. I'll use this account from now on." if worked else "The sign-in was not finished. Choose Switch Google Account again to sign in."
 
     def forget(self):
         self.brain.close()
@@ -1140,13 +1266,15 @@ class AgentV2(v1.VoiceAgent):
         words = re.sub(r"^please | please$|[.!]$", "", " ".join(request.split()), flags=re.I)
         call = done = None
         web = self.tools.surface == "web"
-        apps = {a.casefold(): a for a in v1.installed_apps().split(", ") if a}
+        apps = {a.casefold(): a for a in installed_apps().split(", ") if a}
         if found := re.fullmatch(r"(?:go to|open) (?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?)", words, re.I):
             call, done = ("open_url", {"url": f"https://{found[1]}"}), "It's open."
         elif found := re.fullmatch(r"(?:open|launch|start|switch to|go to) (?:the )?(.+?)(?: app)?", words, re.I):
             name = found[1].casefold()
             if name in apps:
                 call, done = ("open_app", {"app": apps[name]}), f"{apps[name]} is open."
+            elif SETTINGS.fullmatch(name) and installed_apps().endswith("System Settings"):
+                call, done = ("open_app", {"app": "System Settings"}), "System Settings is open."
             elif name in SITES:
                 call, done = ("open_url", {"url": SITES[name]}), f"{found[1]} is open."
         elif found := re.fullmatch(rf"search (?:(?:on |in )?({'|'.join(SEARCHES)}|the web|online) )?for (.+?)(?: on ({'|'.join(SEARCHES)}))?", words, re.I):
@@ -1264,7 +1392,7 @@ class AgentV2(v1.VoiceAgent):
             task.failures = 0
             task.ready = "" if wrong else address[0].rstrip(".") if address else SITES[named[1].casefold()]
             return f"{task.ready} is already open.\n" if task.ready else ""
-        apps = sorted((a for a in v1.installed_apps().split(", ") if a), key=len, reverse=True)
+        apps = sorted((a for a in installed_apps().split(", ") if a), key=len, reverse=True)
         if not apps or re.match(r"(how|why|don'?t|do not|never)\b", words, re.I):
             return ""
         names = "|".join(map(re.escape, apps))
@@ -1305,7 +1433,7 @@ class AgentV2(v1.VoiceAgent):
                 repeat, now = saved.match(request, saved.load())
                 ready = "" if repeat else self.head_start(request, task)
             finally:
-                self.tools.in_front = False
+                self.tools.in_front = getattr(self.tools, "visible", False)
             if repeat:
                 ready = self.repeat(task, now)
                 if task.result:
@@ -1315,7 +1443,7 @@ class AgentV2(v1.VoiceAgent):
             self.turn_open = True
             self.tasks += 1
             task.answered, task.waits = time.time(), []
-            self.brain.send(f"{'A NEW REQUEST. ' if self.tasks > 1 else ''}THE PERSON SAID: {request}\n{self.heard()}{ready}\n{task.screen_now}")
+            self.brain.send(f"{'A NEW REQUEST. ' if self.tasks > 1 else self.before_this()}THE PERSON SAID: {request}\n{self.heard()}{ready}\n{task.screen_now}")
             while task.result is None:
                 self.check_stop()
                 if time.time() > deadline:

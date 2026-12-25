@@ -49,6 +49,78 @@ def window(title, *marks):
     return {"title": title, "url": "", "text": "", "marks": list(marks)}
 
 
+class TestSeeingAndShowing(unittest.TestCase):
+    """What Sathvik missed on the first day with the app: it could not see an open window, and nobody could see it work."""
+
+    def settings(self, page, *marks, answer="yes"):
+        agent, task, asked = begin(window(f"System Settings: {page}", *marks), window(f"System Settings: {page}"), answer=answer)
+        agent.tools.surface, agent.tools.app, agent.tools.at = "app", "System Settings", 1
+        task.call("look", {})
+        return agent, task, asked
+
+    def test_system_settings_may_be_opened(self):
+        self.assertEqual(v2.refusal({"action": "open_app", "app": "System Settings", "text": ""}), "")
+        self.assertTrue(v2.refusal({"action": "open_app", "app": "Terminal", "text": ""}))
+
+    def test_a_setting_is_changed_only_after_a_yes(self):
+        _, task, asked = self.settings("Displays", mark(1, "Night Shift", "CheckBox"))
+        task.call("press", {"screen": task.number, "marks": [1]})
+        self.assertIn("Night Shift", asked[0])
+        _, task, asked = self.settings("General", mark(1, "Displays", "Row"))
+        task.call("press", {"screen": task.number, "marks": [1]})
+        self.assertEqual(asked, [])
+
+    def test_privacy_settings_are_never_changed(self):
+        for page, label in (("Privacy & Security", "Mac Agent"), ("General", "Change Password")):
+            agent, task, asked = self.settings(page, mark(1, label, "CheckBox"))
+            _, wrong = task.call("press", {"screen": task.number, "marks": [1]})
+            self.assertTrue(wrong)
+            self.assertEqual(asked, [])
+            self.assertIn("do that part yourself", task.result[1])
+
+    def around(self, listed):
+        tools = v2.Tools()
+        with patch.object(v2.subprocess, "run", return_value=SimpleNamespace(stdout=listed)):
+            return tools, tools.look_around()
+
+    def test_it_looks_at_the_window_in_front(self):
+        tools, names = self.around('ASN:0x0-0x1-"Mac_Agent": ASN:0x0-0x2-"System_Settings": ASN:0x0-0x3-"Notes":')
+        self.assertEqual((tools.app, names), ("System Settings", ["System Settings", "Notes"]))
+        tools, _ = self.around('ASN:0x0-0x2-"Terminal": ASN:0x0-0x4-"1Password": ASN:0x0-0x3-"Notes":')
+        self.assertEqual(tools.app, "Notes")  # not a terminal and not a password app
+
+    def test_gemini_is_told_what_came_before_when_it_starts_again(self):
+        agent, _, _ = begin()
+        self.assertEqual(agent.before_this(), "")
+        agent.earlier = [(time.time(), "Create a presentation", "Please sign in first."), (time.time() - 9999, "An old one", "Done.")]
+        self.assertIn("They said: Create a presentation\n  You answered: Please sign in first.", agent.before_this())
+        self.assertNotIn("old one", agent.before_this())
+
+    def test_a_low_limit_is_mentioned_and_the_account_is_never_switched_by_itself(self):
+        agent, _, _ = begin()
+        told, agent.notice = [], lambda text: told.append(text)
+        agent.brain.sign_in_again = lambda: self.fail("switched without being asked")
+        agent.brain.left = lambda: [("5-hour", 0.6), ("weekly", 0.5)]
+        agent.watch_plan()
+        self.assertEqual(told, [])
+        agent.brain.left = lambda: [("5-hour", 0.12), ("weekly", 0.5)]
+        agent.watch_plan()
+        self.assertEqual(told, ["Only 12% of your 5-hour limit is left on this Google account."])
+
+    def test_the_cursor_goes_to_the_control_only_when_the_work_is_shown(self):
+        tools, went = v2.Tools(), []
+        tools.surface, tools.app, tools.pointer = "app", "Calculator", lambda **where: went.append(where)
+        found = {"window_title": "", "marks": [{"role": "AXButton", "title": "7", "mark_id": 4, "center": [120.0, 300.0]}]}
+        with patch.object(v2.v1.Tools, "call", lambda *_, **__: ({"structuredContent": found}, "")):
+            key = tools.look()["marks"][0]
+            tools.press(key)
+            self.assertEqual(went, [])
+            tools.visible = True
+            tools.look()
+            tools.press(key)
+        self.assertEqual([(w["x"], w["y"]) for w in went], [(120.0, 300.0)])
+
+
 class TestWhatThePersonHadOpen(unittest.TestCase):
     """On the first real Mac, Gemini was shown a key in a .env file that happened to be open, and closed that window to get a new one."""
     KEY = "AIzaSy" + "FAKE0fake1Fake2FAKE3fake4Fake5FAKE"
@@ -785,7 +857,7 @@ class TestWithStandInCli(unittest.TestCase):
         self.assertIsNotNone(process.poll())
         self.assertFalse(os.path.exists(folder))
 
-    def test_a_follow_up_keeps_the_conversation_and_a_failure_ends_it(self):
+    def test_a_follow_up_keeps_the_conversation_also_after_a_task_that_could_not_be_done(self):
         hello = [{"tool": "finish", "with": {"say": "Hello."}}]
         agent, said, _ = self.start({"turns": [hello, hello, [{"tool": "give_up", "with": {"say": "No."}}]]})
         process = agent.brain.process
@@ -797,7 +869,8 @@ class TestWithStandInCli(unittest.TestCase):
         self.assertEqual(agent.screen_number, 2)
         agent.start("hello")
         agent.thread.join(10)
-        self.assertEqual((said, agent.tasks, agent.brain.process), (["Hello.", "Hello.", "No."], 0, None))
+        self.assertEqual((said, agent.tasks), (["Hello.", "Hello.", "No."], 3))
+        self.assertIs(agent.brain.process, process)  # "sign in first" is followed by "go on"
         self.assertIsNotNone(process.poll())
 
     def test_a_typed_conversation(self):

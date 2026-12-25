@@ -670,6 +670,7 @@ class BridgeIPCClient {
             "isFinal": isFinal,
             "speech_engine": HUDConfigManager.shared.config.speechEngine,
             "source": "antigravity-hud",
+            "visible": !UserDefaults.standard.bool(forKey: "WorkBehind"),
             "timestamp": Date().timeIntervalSince1970
         ]
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
@@ -695,6 +696,18 @@ class BridgeIPCClient {
             completion?(ok, spoken)
         }
         task.resume()
+    }
+
+    /// Ask the agent something. The answer comes on the main thread, and is empty if there was none.
+    func request(_ path: String, method: String, completion: @escaping ([String: Any]) -> Void) {
+        guard let url = address("http://127.0.0.1:8765\(path)") else { return completion([:]) }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 30
+        session.dataTask(with: request) { data, _, _ in
+            let answer = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            DispatchQueue.main.async { completion(answer) }
+        }.resume()
     }
 
     func postAbort(reason: String = "emergency_kill_switch_esc") {
@@ -823,6 +836,14 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     func isWholeInOneWord(_ transcript: String) -> Bool {
         let word = transcript.lowercased().trimmingCharacters(in: CharacterSet.letters.inverted)
         return ["hi", "hello", "hey", "namaste", "thanks", "bye", "goodbye", "yes", "no", "okay", "ok", "continue"].contains(word)
+    }
+
+    /// Whether the microphone picked up the agent's own voice from the speakers.
+    static func isEcho(_ heard: String, of spoken: String) -> Bool {
+        func words(_ text: String) -> [String] { text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty } }
+        let heard = words(heard), spoken = Set(words(spoken))
+        guard heard.count >= 3 else { return false }
+        return Double(heard.filter(spoken.contains).count) >= Double(heard.count) * 0.8
     }
 
     /// How long to wait in silence before sending: short when what was said is complete, and the usual pause when more may come.
@@ -1151,7 +1172,10 @@ final class LocalTTSManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerD
         }
     }
 
+    private(set) var lastSpoken = (text: "", at: Date.distantPast)
+
     func speak(_ text: String, interrupt: Bool = true) {
+        lastSpoken = (text, Date())
         if interrupt && synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -1697,6 +1721,7 @@ class HUDPanel: NSPanel {
     }
 
     func endWork(after seconds: Double) {
+        AgentCursor.shared.hide()
         isWorking = false
         workTimer?.invalidate()
         onChange?()
@@ -1743,6 +1768,7 @@ class HUDPanel: NSPanel {
 
         isWorking = false
         workTimer?.invalidate()
+        AgentCursor.shared.hide()
 
         // 3. Post abort to bridge daemon
         BridgeIPCClient.shared.postAbort(reason: "emergency_kill_switch_esc")
@@ -1758,6 +1784,7 @@ class HUDLocalServer {
     weak var panel: HUDPanel?
     var onAsk: ((String) -> Void)?
     var onSpeak: ((String) -> Void)?
+    var onNotice: ((String) -> Void)?
 
     init(panel: HUDPanel?) {
         self.panel = panel
@@ -1850,6 +1877,17 @@ class HUDLocalServer {
                 if let seconds = seconds { self?.panel?.endWork(after: seconds) } else { self?.panel?.showWork(text ?? "Working") }
             }
             return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+        } else if method == "POST" && path == "/notice" {
+            if let text = bodyData["text"] as? String {
+                DispatchQueue.main.async { [weak self] in self?.onNotice?(text) }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+            }
+        } else if method == "POST" && path == "/cursor" {
+            if let x = bodyData["x"] as? Double, let y = bodyData["y"] as? Double {
+                let seconds = bodyData["seconds"] as? Double ?? 0.3
+                DispatchQueue.main.async { AgentCursor.shared.go(x: x, y: y, seconds: seconds) }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+            }
         } else if method == "POST" && path == "/second-look" {
             if let yours = bodyData["yours"] as? String, let theirs = bodyData["theirs"] as? String {
                 let window = bodyData["window"] as? String ?? ""
@@ -1947,8 +1985,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         server.onSpeak = { [weak self] text in
             guard let self = self else { return }
             self.commandPanel.show(answer: text)
-            if !self.lastWasTyped { LocalTTSManager.shared.speak(text) }
+            guard !self.lastWasTyped else { return }
+            if case .listening(let heard) = self.panel.currentState {
+                guard heard.isEmpty else { return }  // the person is talking: show it and stay quiet
+                SpeechRecognizerManager.shared.stopRecording()  // or it would hear itself. It listens again afterwards
+                self.panel.transitionTo(state: .actuating(action: text))
+            }
+            LocalTTSManager.shared.speak(text)
         }
+        server.onNotice = { [weak self] text in self?.commandPanel.show(answer: text) }
         if !AgentProcess.needed {
             server.start(port: getenv("HUD_PORT").flatMap { UInt16(String(cString: $0)) } ?? 8767)
         }
@@ -1956,6 +2001,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Integrate Menu Bar Status Item
         HUDStatusItem.shared.setup(panel: panel, onTriggerVoice: { [weak self] in self?.speakOrSend() })
         HUDStatusItem.shared.onShowPanel = { [weak self] in self?.commandPanel.open() }
+        HUDStatusItem.shared.onPlan = { [weak self] in self?.showPlan() }
+        HUDStatusItem.shared.onSwitchAccount = { [weak self] in self?.offerToSwitchAccount() }
         HUDStatusItem.shared.onHidePanel = { [weak self] in self?.commandPanel.orderOut(nil) }
 
         if !UserDefaults.standard.bool(forKey: "ConversationIsDefault") {  // once, so that turning it off in the menu lasts
@@ -2055,6 +2102,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if Permissions.voiceCanBeAsked { Permissions.askForVoice(then: control) } else { control() }
+    }
+
+    private func showPlan() {
+        commandPanel.show(answer: "Asking Google how much is left…")
+        BridgeIPCClient.shared.request("/api/plan", method: "GET") { [weak self] answer in
+            let left = (answer["left"] as? [[String: Any]] ?? []).compactMap { bucket -> String? in
+                guard let window = bucket["window"] as? String, let share = bucket["share"] as? Double else { return nil }
+                return "\(Int((share * 100).rounded()))% of the \(window) limit"
+            }
+            self?.commandPanel.show(answer: left.isEmpty ? "Google didn't say how much is left." : "Left on this account: " + left.joined(separator: ", ") + ".")
+        }
+    }
+
+    /// Only by hand. Google may restrict accounts that are switched to get past a limit.
+    private func offerToSwitchAccount() {
+        commandPanel.show(answer: "")
+        commandPanel.show(notice: "This signs out here and opens Google's sign-in, where you choose the account. Google may restrict accounts that are switched to get past a limit.", button: "Sign Out and Switch") { [weak self] in
+            self?.commandPanel.show(notice: "")
+            self?.commandPanel.show(answer: "Finish the sign-in in your browser.")
+            BridgeIPCClient.shared.request("/api/switch-account", method: "POST") { answer in
+                if answer["ok"] as? Bool != true { self?.commandPanel.show(answer: "I couldn't start the sign-in.") }
+            }
+        }
+        commandPanel.orderFrontRegardless()
     }
 
     private func submitTyped(_ text: String) {
@@ -2195,7 +2266,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             guard HUDConfigManager.shared.config.mode == "conversational", self.inConversation else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.listenForMore() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.listenForMore() }  // the room still echoes
         }
     }
 
@@ -2268,6 +2339,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        let spoken = LocalTTSManager.shared.lastSpoken
+        if Date().timeIntervalSince(spoken.at) < 30, SpeechRecognizerManager.isEcho(trimmed, of: spoken.text) {
+            print("[HUD] Ignored its own voice")
+            inConversation = false
+            return panel.dismissUnlessWorking()
+        }
+
         lastWasTyped = false
         inConversation = true
         send(trimmed)
@@ -2275,6 +2353,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func send(_ trimmed: String) {
         SpeechRecognizerManager.shared.expectsAnswer = false
+        commandPanel.show(notice: "")
         commandPanel.show(answer: "")
         if !panel.isVisible { panel.summon(animated: false) }
         panel.transitionTo(state: .thinking(message: trimmed))
@@ -2772,7 +2851,22 @@ func runSelfTests() -> Int32 {
     assert(speechManager.pause(after: "Open Notes and write.") == 2.0 && speechManager.pause(after: "Find me a train from Mysuru to") == 2.0, "FAIL: what goes on must not be cut off")
     assert(speechManager.isTimeToSend("Hi.", silentFor: 0.5, unchangedFor: 0.4) && !speechManager.isTimeToSend("Hi.", silentFor: 0.2, unchangedFor: 0.4), "FAIL: it must wait until it is quiet")
     assert(speechManager.isTimeToSend("Hi.", silentFor: 0, unchangedFor: 0.8), "FAIL: noise must not keep it waiting for ever")
+    assert(SpeechRecognizerManager.isEcho("What can I do for you?", of: "Hi! What can I do for you?") && !SpeechRecognizerManager.isEcho("Open Notes for me", of: "Hi! What can I do for you?"), "FAIL: its own voice is not a request")
     print("✓ Test 16: When to send PASSED")
+
+    // Test 17: the agent's cursor
+    let cursor = AgentCursor.shared
+    assert(AgentCursor.corner(x: 100, y: 200, height: 1000) == NSPoint(x: 80, y: 756), "FAIL: the tip must be on the point")
+    cursor.go(x: 100, y: 200, seconds: 0.1)
+    assert(cursor.isVisible && cursor.ignoresMouseEvents && !cursor.canBecomeKey, "FAIL: the cursor must show and stay out of the way")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+    if let height = NSScreen.screens.first?.frame.height {
+        let there = AgentCursor.corner(x: 100, y: 200, height: height)
+        assert(abs(cursor.frame.minX - there.x) < 2 && abs(cursor.frame.minY - there.y) < 2, "FAIL: the cursor must arrive")
+    }
+    cursor.hide()
+    assert(!cursor.isVisible, "FAIL: the cursor must go away")
+    print("✓ Test 17: Agent cursor PASSED")
 
     print("==================================================")
     print(" ALL HUD INVARIANTS AND TESTS PASSED (0 ERRORS)")

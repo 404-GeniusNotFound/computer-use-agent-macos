@@ -18,6 +18,8 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     var onTriggerVoice: (() -> Void)?
     var onShowPanel: (() -> Void)?
     var onHidePanel: (() -> Void)?
+    var onPlan: (() -> Void)?
+    var onSwitchAccount: (() -> Void)?
 
     override init() {
         super.init()
@@ -134,6 +136,14 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
             menu.addItem(item)
         }
 
+        menu.addItem(NSMenuItem.separator())
+        for (title, act) in [("How Much Is Left on My Plan", #selector(menuPlan)), ("Switch Google Account…", #selector(menuSwitchAccount))] {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.addItem(NSMenuItem.separator())
+
         // 3. Settings / Preferences
         let settingsItem = NSMenuItem(title: "Settings & Preferences...", action: #selector(menuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
@@ -161,6 +171,11 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         conversationalItem.state = (currentMode == "conversational") ? .on : .off
         menu.addItem(conversationalItem)
 
+        let visibleItem = NSMenuItem(title: "Show Me the Work", action: #selector(menuToggleVisible), keyEquivalent: "")
+        visibleItem.target = self
+        visibleItem.state = UserDefaults.standard.bool(forKey: "WorkBehind") ? .off : .on
+        menu.addItem(visibleItem)
+
         menu.addItem(NSMenuItem.separator())
 
         // 6. Quit Action
@@ -176,6 +191,8 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     }
 
     @objc private func menuShowPanel() { onShowPanel?() }
+    @objc private func menuPlan() { onPlan?() }
+    @objc private func menuSwitchAccount() { onSwitchAccount?() }
     @objc private func menuHidePanel() { onHidePanel?() }
 
     private func showContextMenu(_ button: NSStatusBarButton) {
@@ -203,6 +220,11 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
 
     @objc private func menuSelectConversational() {
         HUDConfigManager.shared.update { $0.mode = "conversational" }
+    }
+
+    /// On: apps come to the front, with the agent's cursor. Off: it works behind what the person is doing.
+    @objc private func menuToggleVisible() {
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "WorkBehind"), forKey: "WorkBehind")
     }
 
     @objc private func menuQuit() {
