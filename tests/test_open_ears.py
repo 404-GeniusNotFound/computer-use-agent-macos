@@ -28,7 +28,7 @@ class TestModelOnAnotherDisk(unittest.TestCase):
             Path(home, "hub").mkdir()
             Path(home, "hub/models--maaaaat--parakeet-ultra-onnx").symlink_to(Path(home, "unplugged"))
             asr = types.SimpleNamespace(load_model=lambda *_, **__: self.fail("it tried to load a model"))
-            with patch.dict(os.environ, {"HF_HOME": home}), patch.dict(sys.modules, {"onnx_asr": asr}), self.assertRaises(SystemExit):
+            with patch.object(open_ears, "MODEL", open_ears.ULTRA), patch.dict(os.environ, {"HF_HOME": home}), patch.dict(sys.modules, {"onnx_asr": asr}), self.assertRaises(SystemExit):
                 open_ears.load()
 
 
