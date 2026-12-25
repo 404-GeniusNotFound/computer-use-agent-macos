@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.404-geniusnotfound.computer-use-agent.voice</string>
+	<string>io.github.404-geniusnotfound.computer-use-agent.app</string>
 	<key>CFBundleExecutable</key>
 	<string>MacAgent</string>
 	<key>CFBundlePackageType</key>

@@ -207,10 +207,10 @@ def serve():
     port, panel_port = free_ports()
     tell(bridge=port, panel=panel_port)
     bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py"), "--port", str(port)], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=sys.stderr,
-                              env={**os.environ, "BRIDGE_PORT": str(port), "HUD_PORT": str(panel_port)}, start_new_session=True)
+                              env={**os.environ, "BRIDGE_PORT": str(port), "HUD_PORT": str(panel_port), "PYTHONUNBUFFERED": "1"}, start_new_session=True)
 
     def end_with_the_app():
-        while sys.stdin.buffer.read(1024):
+        while os.read(0, 1024):  # not sys.stdin, which would be locked when this program ends
             pass
         if bridge.poll() is None:
             bridge.send_signal(signal.SIGINT)

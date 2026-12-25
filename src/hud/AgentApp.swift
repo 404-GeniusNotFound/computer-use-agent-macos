@@ -67,6 +67,7 @@ final class AgentProcess {
         process.terminationHandler = { [weak self] ended in
             DispatchQueue.main.async {
                 guard let self = self, self.process === ended else { return }  // not when it was ended on purpose
+                print("[Agent] ended with \(ended.terminationStatus)")
                 self.process = nil
                 self.onNews?(["ended": true])
             }
@@ -81,6 +82,7 @@ final class AgentProcess {
     }
 
     private func tell(_ news: [String: Any]) {
+        print("[Agent] \(news)")
         DispatchQueue.main.async { self.onNews?(news) }
     }
 

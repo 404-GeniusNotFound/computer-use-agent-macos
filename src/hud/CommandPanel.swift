@@ -85,7 +85,6 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         message.maximumNumberOfLines = 10
         message.lineBreakMode = .byWordWrapping
         message.cell?.truncatesLastVisibleLine = true
-        message.preferredMaxLayoutWidth = Self.width - 84
         message.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         spinner.style = .spinning
@@ -96,15 +95,14 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         symbol(stopButton, "stop.fill", "Stop", #selector(stop))
         stopButton.contentTintColor = .systemRed
         symbol(more, "ellipsis", "More", #selector(showMenu))
-        symbol(close_, "xmark", "Clear this answer", #selector(clearAnswer), size: 10)
+        symbol(close_, "xmark", "Clear this answer", #selector(clearAnswer), size: 12)
 
         for (button, act) in [(yesButton, #selector(sayYes)), (noButton, #selector(sayNo)), (noticeButton, #selector(doNotice))] {
             button.bezelStyle = .rounded
             button.target = self
             button.action = act
         }
-        yesButton.bezelColor = .controlAccentColor
-        noticeButton.bezelColor = .controlAccentColor
+        for button in [yesButton, noticeButton] { button.font = .boldSystemFont(ofSize: NSFont.systemFontSize) }  // the blue of a main button only shows in the active app
 
         messageRow = NSStackView(views: [spinner, message, close_])
         messageRow.alignment = .top
@@ -128,7 +126,8 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
             rows.bottomAnchor.constraint(equalTo: back.bottomAnchor, constant: -14),
             input.widthAnchor.constraint(equalTo: rows.widthAnchor),
             input.heightAnchor.constraint(equalToConstant: 24),
-            messageRow.widthAnchor.constraint(equalTo: rows.widthAnchor)
+            messageRow.widthAnchor.constraint(equalTo: rows.widthAnchor),
+            close_.widthAnchor.constraint(equalTo: more.widthAnchor)
         ])
     }
 
@@ -196,6 +195,7 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         field.placeholderString = !question.isEmpty ? "Or type your answer" : busy ? "Add or change something" : Self.ready
         if busy && question.isEmpty { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         spinner.isHidden = !busy || !question.isEmpty
+        message.preferredMaxLayoutWidth = Self.width - 32 - (spinner.isHidden ? 0 : 24) - (close_.isHidden ? 0 : 28)
 
         // It grows upwards from where it stands, and stays on the screen.
         guard let content = contentView else { return }
@@ -313,7 +313,7 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
             ("working", { $0.show(state: .actuating(action: "Typing: 12 × 7 ="), working: true) }),
             ("question", { $0.show(state: .actuating(action: ""), working: true); $0.show(question: "I'm about to press Send. Shall I?") }),
             ("answer", { $0.show(answer: "The cheapest book is \"The Long Haul (Diary of a Wimpy Kid #9)\" at £44.07.") }),
-            ("notice", { $0.show(notice: "To work in your apps, I need you to allow three things.", button: "Allow…", act: {}) })
+            ("notice", { $0.show(notice: "macOS will ask you to let Mac Agent control your apps, and use the microphone and turn speech into text. You can also start with a website now.", button: "Allow…", act: {}) })
         ]
         for (name, prepare) in shots {
             let panel = CommandPanel()

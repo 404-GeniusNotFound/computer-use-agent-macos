@@ -14,7 +14,7 @@ for place in "bin/Mac Agent.app" "$(mktemp -d)/Mac Agent.app"; do  # where it wa
     [ -d "$place" ] || ditto "bin/Mac Agent.app" "$place"
     open "$place"
     for _ in $(seq 60); do [ -n "$(bridge)" ] && grep -q "listening on" "$LOG" 2>/dev/null && break; sleep 1; done
-    [ -n "$(bridge)" ] || { echo "The agent did not start"; cat "$LOG"; exit 1; }
+    [ -n "$(bridge)" ] || { echo "The agent did not start"; cat "$LOG"; ps -axo pid,ppid,command | grep -i "macagent\|start.py\|bridge_daemon" ; exit 1; }
     echo "Started by $place"
     open "$place"  # a second click must not start a second one
     sleep 2
