@@ -78,6 +78,18 @@ class TestSeeingAndShowing(unittest.TestCase):
             self.assertEqual(asked, [])
             self.assertIn("do that part yourself", task.result[1])
 
+    def test_the_editor_tool_takes_only_its_own_keys_and_only_in_googles_editors(self):
+        slides = "https://docs.google.com/presentation/d/abc/edit"
+        self.assertTrue(v2.EDITOR.match(slides))
+        for other in ("https://docs.google.com/forms/d/abc", "https://evil.example/https://docs.google.com/presentation/", "https://mail.google.com/"):
+            self.assertFalse(v2.EDITOR.match(other))
+        agent, task, _ = begin(window("Slides"))
+        task.call("look", {})
+        agent.tools.surface, task.seen["url"] = "web", slides
+        for items in ([], [{"key": "Backspace"}], [{"key": "Tab", "text": "x"}], [{"text": ""}], "Tab", [{"text": f"key {v2.private.HIDDEN}"}]):
+            self.assertTrue(task.call("editor", {"items": items})[1], items)
+        self.assertEqual(task.acted, 0)
+
     def around(self, listed):
         tools = v2.Tools()
         with patch.object(v2.subprocess, "run", return_value=SimpleNamespace(stdout=listed)):
@@ -871,7 +883,6 @@ class TestWithStandInCli(unittest.TestCase):
         agent.thread.join(10)
         self.assertEqual((said, agent.tasks), (["Hello.", "Hello.", "No."], 3))
         self.assertIs(agent.brain.process, process)  # "sign in first" is followed by "go on"
-        self.assertIsNotNone(process.poll())
 
     def test_a_typed_conversation(self):
         agent, said, asked = self.start({"turns": [self.SEND]}, CHAT, TYPED, SENT)

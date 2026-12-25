@@ -4,6 +4,7 @@ It prints how long each step took.
 
     MAC_AGENT_HEADLESS=1 MAC_AGENT_CHROME_PROFILE=$(mktemp -d) MAC_AGENT_CHROME_PORT=9444 python3 tests/mac_web.py
 """
+import re
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,11 @@ PAGES = {
         <x-card></x-card><p id=r></p><script>customElements.define('x-card',class extends HTMLElement{connectedCallback(){
         this.attachShadow({mode:'open'}).innerHTML='<button>Add gift card</button>';
         this.shadowRoot.querySelector('button').onclick=()=>r.textContent='Gift card added'}})</script>""",
+    # An editor that draws its own page: it only hears keys and text, as Google Slides does
+    "/editor": START + """<div id=e contenteditable style="opacity:.01;height:1px"></div><p id=r>Empty</p><div role=dialog id=d hidden>Share<button onclick="d.hidden=true">Close</button></div>
+        <script>const log=[],add=t=>{log.push(t);r.textContent=log.join(' ')};e.focus();
+        e.addEventListener('beforeinput',ev=>{ev.preventDefault();if(ev.inputType=='insertText')add('['+ev.data+']')});
+        addEventListener('keydown',ev=>{ev.preventDefault();add((ev.ctrlKey?'Ctrl+':'')+(ev.shiftKey?'Shift+':'')+ev.key);if(ev.key=='End')d.hidden=false})</script>""",
     "/inner": "<input aria-label=Coupon oninput=\"parent.r.textContent='Coupon '+value\">",
     "/inner2": "<button onclick=\"textContent='Agreed to cookies'\">Agree</button>",
 }
@@ -114,6 +120,15 @@ def main():
         step("press", "Noted", screen=task.number, marks=[number("OK")])
         step("press", "Paragraph number 0", screen=task.number, marks=[number("Terms")])
         step("press", "Order", screen=task.number, marks=[next(m["mark"] for m in task.seen["marks"] if m.get("tab"))])
+        step("press", "Delete all orders?", screen=task.number, marks=[number("Clean up")])
+        step("press", "Kept", screen=task.number, marks=[number("Cancel")])
+        step("open_url", "Empty", url=f"{base}/editor")
+        step("editor", "Only for a presentation", wrong=True, items=[{"key": "Tab"}])
+        real, agent_v2.EDITOR = agent_v2.EDITOR, re.compile(re.escape(f"{base}/editor"))
+        step("editor", "Tab Enter [Our plan] Escape Ctrl+m Shift+Tab", items=[{"key": "Tab"}, {"key": "Enter"}, {"text": "Our plan"}, {"key": "Escape"}, {"key": "Ctrl+M"}, {"key": "Shift+Tab"}])
+        step("editor", "A window is open on the page", wrong=True, items=[{"key": "End"}, {"key": "Enter"}])
+        agent_v2.EDITOR = real
+        step("open_url", "Order", url=f"{base}/hard")
         step("press", "Delete all orders?", screen=task.number, marks=[number("Clean up")])
         step("press", "Kept", screen=task.number, marks=[number("Cancel")])
         step("finish", "ended", say="Done.", evidence="Kept")

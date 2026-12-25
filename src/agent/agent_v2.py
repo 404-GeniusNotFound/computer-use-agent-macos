@@ -117,6 +117,8 @@ def tool(name, description, required=(), **properties):
 # The rest is for what comes before the screen, such as why a step was refused.
 MAX_SCREEN = 8500
 
+EDITOR = re.compile(r"https://docs\.google\.com/(?:presentation|document|spreadsheets)/")
+MAX_KEYS = 60
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 SCREEN = {"type": "integer", "description": "The number of the screen you read the control from"}
 THEN_FINISH = {"type": "object", "required": ["say", "evidence"], "additionalProperties": False, "properties": {
@@ -137,6 +139,11 @@ TOOLS = [
          ["screen", "steps"], screen=SCREEN, steps={"type": "array", "minItems": 1, "maxItems": MAX_LIST, "items": {
              "type": "object", "required": ["action"], "additionalProperties": False, "properties": {
                  "action": {"type": "string", "enum": ["press", "type", "enter", "scroll"]}, "mark": NUMBER, "text": TEXT}}}, then_finish=THEN_FINISH),
+    tool("editor", f"Work with the keyboard in Google Slides, Docs or Sheets, which have no fields to type into. Each item is one key or one text, in order. "
+         "Slides: open https://slides.new for a new one. Tab selects the next box on the slide, Enter starts writing in it, Escape twice leaves it, "
+         "Ctrl+M adds a slide. Read the answer to check what arrived.", ["items"],
+         items={"type": "array", "minItems": 1, "maxItems": MAX_KEYS, "items": {"type": "object", "additionalProperties": False, "properties": {
+             "key": {"type": "string", "enum": web.ALLOWED_KEYS}, "text": TEXT}}}),
     tool("enter", "Press Return in the field you just typed in. Websites only."),
     tool("scroll", "Move a web page, or the list in the middle of it. Down unless you say otherwise.", direction={"type": "string", "enum": ["down", "up", "top", "bottom"]}),
     tool("back", "Go back to the page before this one. Websites only."),
@@ -522,6 +529,7 @@ class Task:
         self.ready = ""  # a page that was opened before Gemini was asked
         self.answered, self.waits = time.time(), []  # when Gemini last had something to go on, and how long it then took to choose each step
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
+        self.repeatable = True  # what was written in an editor can't be done again from a list of controls
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
         try:
             seen = agent.tools.look()
@@ -617,6 +625,8 @@ class Task:
             return f"It is already open.\n{self.show(self.seen)}"
         if name == "look":
             return self.show(self.agent.look_settled())
+        if name == "editor":
+            return self.edit(given.get("items"))
         if name == "look_around":
             try:
                 names = self.agent.tools.look_around()
@@ -756,6 +766,28 @@ class Task:
         shown = self.show(after)
         self.agent.tools.in_front = True  # some apps only react when they are in front, so the next try is made there
         raise self.failed(f"Nothing changed on the screen. Try another way.\n{shown}", "I tried three times and nothing changed.")
+
+    def edit(self, items):
+        """Keys and text for Google's editors. They save every change and can undo it, and nothing is sent from there by a key."""
+        if self.agent.tools.surface != "web" or not EDITOR.match(self.seen["url"]):
+            raise Refused(f"Only for a presentation, document or spreadsheet that is open in Google's editor.\n{self.show(self.seen)}")
+        if not isinstance(items, list) or not 1 <= len(items) <= MAX_KEYS or not all(
+                isinstance(item, dict) and len(item) == 1 and (item.get("key") in web.ALLOWED_KEYS or isinstance(item.get("text"), str) and item["text"]) for item in items):
+            raise Refused(f"Give 1 to {MAX_KEYS} items, each with one key or one text. Keys: {', '.join(web.ALLOWED_KEYS)}.")
+        for item in items:
+            if never := v1.refusal({"action": "type", "text": item.get("text", "")}):
+                self.end(False, never)
+                raise Refused(f"Not allowed: {never} The task has ended.")
+            if private.HIDDEN in item.get("text", ""):
+                raise Refused("Not done: [hidden] stands for something that is kept from you. Don't write it.")
+        self.check_stop()
+        before = state(self.seen)
+        self.agent.show(text="Writing: " + next((item["text"][:40] for item in items if "text" in item), "moving around"))
+        self.repeatable = False
+        self.agent.tools.in_chrome(self.agent.tools.chrome.keyboard, items)
+        self.acted += 1
+        after = self.agent.look_settled(before)
+        return f"{'Done, and the screen changed.' if state(after) != before else 'Sent, but nothing on the screen seems to have changed.'}\n{self.show(after)}"
 
     def several(self, screen, steps):
         """Steps chosen together from one screen. Each is checked again on the screen as it is when its turn comes."""
@@ -1486,7 +1518,7 @@ class AgentV2(v1.VoiceAgent):
             if self.waiting:
                 self.answers.put("stop")  # nobody needs the answer any more
             self.acted = task.acted
-            if task.result and task.result[0] and task.acted and not self.stopping.is_set():
+            if task.result and task.result[0] and task.acted and task.repeatable and not self.stopping.is_set():
                 self.last = request, task
                 if repeat and self.mend and not task.changed:
                     saved.keep(saved.make(self.mend["name"], self.mend["request"], task.record, task.result[1], task.evidence))

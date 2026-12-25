@@ -179,6 +179,15 @@ class Page:
         self.context, self.loading, self.dialog = None, False, None
 
 
+# The keys that move, confirm or add a slide: the name that Chrome uses, its code, its number and the text it types.
+# None of them deletes, and none sends anything in an editor.
+KEYS = {**{name: (name, name, number, "") for name, number in (("Tab", 9), ("Escape", 27), ("PageUp", 33), ("PageDown", 34), ("End", 35), ("Home", 36),
+                                                               ("ArrowLeft", 37), ("ArrowUp", 38), ("ArrowRight", 39), ("ArrowDown", 40))},
+        "Enter": ("Enter", "Enter", 13, "\r"), "M": ("m", "KeyM", 77, "")}
+ALLOWED_KEYS = sorted({*KEYS, "Shift+Tab", "Ctrl+M"} - {"M"})
+OPEN_DIALOG = "[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].some(d => d.checkVisibility({visibilityProperty: true, opacityProperty: true}))"
+
+
 class Chrome:
     def __init__(self, port):
         self.port, self.link = port, None
@@ -431,6 +440,23 @@ class Chrome:
             raise ChromeError(done)
         if not done:
             self.send("Input.insertText", page.session, stop_at_dialog=True, text=text)
+
+    def keyboard(self, items):
+        """Keys and text for an editor that draws its own page, such as Google Slides, where there are no fields to type into."""
+        page = self.page
+        for item in items:
+            if self.run(OPEN_DIALOG, page):  # Return could send an invitation there
+                raise ChromeError("A window is open on the page. Close it first, with its own button.")
+            if "text" in item:
+                self.send("Input.insertText", page.session, stop_at_dialog=True, text=item["text"])
+            else:
+                *held, name = item["key"].split("+")
+                key, code, number, text = KEYS[name]
+                modifiers = sum({"Ctrl": 2, "Shift": 8}[one] for one in held)
+                self.send("Input.dispatchKeyEvent", page.session, stop_at_dialog=True, type="keyDown" if text else "rawKeyDown", key=key, code=code,
+                          windowsVirtualKeyCode=number, modifiers=modifiers, **({"text": text} if text else {}))
+                self.send("Input.dispatchKeyEvent", page.session, stop_at_dialog=True, type="keyUp", key=key, code=code, windowsVirtualKeyCode=number, modifiers=modifiers)
+            time.sleep(0.08)  # the editor redraws after each one
 
     def enter(self):
         for kind in ("keyDown", "keyUp"):
