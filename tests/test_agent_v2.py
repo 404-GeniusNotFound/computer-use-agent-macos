@@ -92,7 +92,7 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
         self.assertIn("Untitled", text)
 
     def test_a_new_document_with_its_text(self):
-        old, new = window("TextEdit: Plans", mark(1, "Plans", "TextArea", "Old words")), window("TextEdit: Untitled", mark(1, "", "TextArea"))
+        old, new = window("TextEdit: Plans", mark(1, "Plans", "TextArea", "Buy milk and more")), window("TextEdit: Untitled", mark(1, "", "TextArea"))
         agent, task, asked = self.in_app(old, new, window("TextEdit: Untitled", mark(1, "Buy milk", "TextArea", "Buy milk")))
         task.call("new_document", {"app": "TextEdit", "text": "Buy milk", "then_finish": {"say": "I wrote it.", "evidence": "Buy milk"}})
         self.assertEqual((agent.tools.done, asked, task.result), (["new document", "type Buy milk"], [], (True, "I wrote it.")))
@@ -207,6 +207,13 @@ class TestChecks(unittest.TestCase):
             self.assertFalse(wrong)
             self.assertEqual(task.result, (True, say) if ended else None)
             self.assertEqual("Not ended yet" in text, not ended)
+
+    def test_it_may_name_several_words_to_end_with_but_not_after_an_error(self):
+        for text, ended in (("Saved.", True), ("Not saved. Try again", False), ("Unsaved changes", False), ("Hello", False)):
+            _, task, _ = begin(CHAT, screen(text=text))
+            task.call(*OPEN)
+            task.call("press", {"screen": 2, "marks": [1], "then_finish": {"say": "It is saved.", "evidence": ["Thank you", "Saved"]}})
+            self.assertEqual(task.result, (True, "It is saved.") if ended else None, text)
 
     def test_words_still_in_the_field_do_not_show_that_they_were_sent(self):
         still = screen(mark(1, "Type a message", "textbox", "I'll reach by 6"), mark(2, "Send"), text="Not connected")

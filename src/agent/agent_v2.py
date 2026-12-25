@@ -43,7 +43,7 @@ import web  # noqa: E402
 from voice_agent import Stopped, ToolError  # noqa: E402
 
 AGENT, SERVER = "mac-operator", "mac"
-MAX_CALLS, MAX_FAILURES, MAX_LIST, MAX_REMINDERS = 40, 3, 10, 2
+MAX_CALLS, MAX_FAILURES, MAX_LIST, MAX_REMINDERS = 40, 3, 20, 2
 MAX_FOLLOW_UPS, REMEMBER_SECONDS = 5, 600  # after that, the next task starts a new conversation
 TASK_SECONDS = int(os.environ.get("MAC_AGENT_TASK_SECONDS", "600"))
 SILENT_SECONDS = int(os.environ.get("MAC_AGENT_SILENT_SECONDS", "120"))  # with no sign of life from Antigravity
@@ -65,6 +65,7 @@ SECRET_FIELD = re.compile(
 # What was open before belongs to the person, and closing it can lose their place or their work.
 CLOSES_WINDOW = re.compile(r"^\s*(AXCloseButton|close (window|all|button|tab|file)\b.*|quit\b.*)\s*$", re.I)
 SAID_TO_CLOSE = re.compile(r"\b(close|quit|exit|shut)\b", re.I)
+WENT_WRONG = re.compile(r"\b(not|error|errors|fail(ed|ure)?|invalid|required|try again|wrong|unable|could ?n.t|can.?t|denied|unsaved)\b", re.I)
 MORE_BLOCKED_APPS = re.compile(r"kitty|ghostty|alacritty|wezterm|\bhyper\b|\btabby\b", re.I)
 
 SITES = {"youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "google": "https://www.google.com", "whatsapp": "https://web.whatsapp.com",
@@ -109,9 +110,11 @@ MAX_SCREEN = 8500
 
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 SCREEN = {"type": "integer", "description": "The number of the screen you read the control from"}
-THEN_FINISH = {"type": "object", "required": ["say", "evidence"], "additionalProperties": False, "properties": {"say": TEXT, "evidence": TEXT},
-               "description": "Only with the last step of the task: ends it at once if these words then appear on the screen, which saves a call. "
-                              "Evidence is what you expect to see, such as the result of a calculation. If it doesn't appear you get the screen as usual."}
+THEN_FINISH = {"type": "object", "required": ["say", "evidence"], "additionalProperties": False, "properties": {
+    "say": TEXT, "evidence": {"type": "array", "items": TEXT, "minItems": 1, "maxItems": 6}},
+               "description": "Only with the last step of the task: ends it at once if one of these words or phrases then newly appears, which saves a call. "
+                              "Evidence is what you may see when it has worked, such as the result of a calculation, or for a form [\"Saved\", \"Thank you\", \"Success\"]. "
+                              "If none appears you get the screen as usual."}
 TOOLS = [
     tool("look", "Read the screen again without changing anything."),
     tool("open_app", "Open or switch to a Mac app, for example Calculator or Notes. Chrome goes back to the web pages you had open, as you left them.", ["app"], app=TEXT),
@@ -436,6 +439,7 @@ class Task:
         self.last_typed, self.calls, self.acted, self.failures = None, 0, 0, 0
         self.result = None  # (worked, message) once the task has ended
         self.record, self.evidence, self.changed = [], "", False  # what was done, in case the person wants to save it
+        self.before = ""  # the screen that the latest call began with
         self.ready = ""  # a page that was opened before Gemini was asked
         self.answered, self.waits = time.time(), []  # when Gemini last had something to go on, and how long it then took to choose each step
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
@@ -500,10 +504,10 @@ class Task:
                     self.end(False, "That took too many steps, so I stopped.")
                     raise Refused("That was too many steps. The task has ended.")
                 self.agent.log(f"[agent] tool: {name} {json.dumps(arguments, ensure_ascii=False)[:200]}")
-                before = v1.screen_text(self.seen)
+                self.before = v1.screen_text(self.seen)
                 answer = self.run(name, arguments)
                 if isinstance(arguments.get("then_finish"), dict) and not self.result:
-                    answer = self.finish_at_once(arguments["then_finish"], before, answer)
+                    answer = self.finish_at_once(arguments["then_finish"], answer)
                 answer = self.own_words(answer)
                 return self.agent.heard() + answer, False  # after the step, so that nothing said is lost if it is refused
             except Refused as refused:
@@ -559,6 +563,7 @@ class Task:
             pages = [m for m in self.seen["marks"] if m["role"].lower().replace(" ", "") == "textarea"]
             if not given.get("text"):
                 return answer
+            self.before = v1.screen_text(self.seen)  # the words may well be on the screen that it came from
             if len(pages) != 1 or pages[0]["value"].strip():
                 return f"The text is not written yet, because it is not clear where.\n{answer}"
             step = self.step("type", self.number, mark=pages[0]["mark"], text=given["text"])
@@ -677,17 +682,23 @@ class Task:
             smooth = smooth and answer.startswith(("Done", "The field already"))
         return answer
 
-    def finish_at_once(self, given, before, answer):
+    def finish_at_once(self, given, answer):
         """End the task without another call if what Gemini expected has appeared. In any doubt it gets the screen and decides itself."""
-        say, proof, now = str(given.get("say") or "").strip(), v1.plain(str(given.get("evidence") or "")), v1.screen_text(self.seen)
+        say, now, words = str(given.get("say") or "").strip(), v1.screen_text(self.seen), given.get("evidence")
+
+        def whole(words, text):
+            return re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text)
+        proof = next((v1.plain(str(w)) for w in (words if isinstance(words, list) else [words or ""])
+                      if v1.plain(str(w)) and whole(v1.plain(str(w)), now) and not whole(v1.plain(str(w)), self.before)), "")
+        trouble = {found[0] for found in WENT_WRONG.finditer(now)} - {found[0] for found in WENT_WRONG.finditer(self.before)}
         known = f"{now} {v1.plain(self.agent.request)}"
         typed = any(proof in v1.plain(step.get("text") or "") for step in self.record)
         last = self.record[-1]["action"] if self.record else ""
-        if (not say or not proof or not answer.startswith("Done") or not self.agent.notes.empty() or proof not in now or proof in before
+        if (not say or not proof or trouble or not answer.startswith("Done") or not self.agent.notes.empty()
                 or last != "type" and typed  # still in the field, which does not show that it was sent
                 or not all(number in known for number in re.findall(r"\d+(?:[.,:]\d+)*", say))):
             return f"Not ended yet. Look whether the task is done.\n{answer}"
-        self.evidence = str(given["evidence"])
+        self.evidence = proof
         return self.end(True, say)
 
     def finish(self, say, evidence):
