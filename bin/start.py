@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +44,15 @@ def in_use(port):
     with socket.socket() as link:
         link.settimeout(1)
         return link.connect_ex(("127.0.0.1", port)) == 0
+
+
+def answers(port):
+    """Whether the panel can be used. While macOS asks about the microphone, its port is open but it doesn't answer."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=1):
+            return True
+    except (OSError, ValueError):
+        return False
 
 
 def running():
@@ -156,11 +166,11 @@ def start_panel():
         subprocess.run(["open", "-n", "--stdout", str(PANEL_LOG), "--stderr", str(PANEL_LOG), "--env", f"BRIDGE_PORT={port}", "--env", f"HUD_PORT={panel_port}",
                         "--env", "HUD_CONFIG=~/.antigravity/config-v2.json", panel], check=False)
         deadline = time.time() + 20  # the first start after building it takes several seconds
-        while not in_use(panel_port) and time.time() < deadline:
+        while not answers(panel_port) and time.time() < deadline:
             time.sleep(0.2)
-        if not in_use(panel_port):
+        if not answers(panel_port):
             line(False, "The voice panel opened", "Look for a question from macOS and answer it. I'm waiting for the panel. If there is no question, press Control+C and run ./bin/start again.")
-            while not in_use(panel_port) and bridge.poll() is None:
+            while not answers(panel_port) and bridge.poll() is None:
                 time.sleep(0.5)
             if bridge.poll() is not None:
                 return 1
