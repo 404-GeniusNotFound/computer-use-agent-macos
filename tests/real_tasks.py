@@ -224,7 +224,7 @@ def main():
                 print("\n".join(subprocess.run(["sample", "TextEdit", "1", "-file", "/dev/stdout"], capture_output=True, text=True).stdout.splitlines()[:90]))
     print("\n" + "\n".join(f"{'✓' if right else '✗'} {name}, {took:.0f} s" for name, right, took in results))
     if sys.platform == "darwin":
-        print(f"\nThe test left its documents open in TextEdit. You can close them: two untitled ones and {secret.name}.")
+        print(f"\nThe test left its documents open in TextEdit. You can close them: the untitled ones and {secret.name}.")
     if rehearsing:
         subprocess.run(["pkill", "-f", "--", f"--user-data-dir={agent_v2.v1.CHROME_PROFILE}"], check=False)
     sys.exit(0 if all(right for _, right, _ in results) else 1)

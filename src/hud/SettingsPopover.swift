@@ -495,7 +495,7 @@ final class SettingsViewController: NSViewController {
         documentView.addSubview(keychainCard)
 
         // --- FOOTER ---
-        footerLabel = makeLabel(text: "~/.antigravity/config.json · In-Memory Dynamic Broadcast", font: .monospacedSystemFont(ofSize: 9, weight: .regular), color: NSColor(white: 1.0, alpha: 0.40))
+        footerLabel = makeLabel(text: "\((HUDConfigManager.shared.configURL.path as NSString).abbreviatingWithTildeInPath) · In-Memory Dynamic Broadcast", font: .monospacedSystemFont(ofSize: 9, weight: .regular), color: NSColor(white: 1.0, alpha: 0.40))
         footerLabel.alignment = .center
         footerLabel.frame = NSRect(x: cardX, y: 800, width: cardWidth, height: 16)
         documentView.addSubview(footerLabel)

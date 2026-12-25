@@ -125,6 +125,7 @@ def start_panel():
         line(False, "The agent can start", f"It is already running (process {other}).\nStop it with Control+C in its own window, then run ./bin/start again.")
         return 1
     port, panel_port = free_ports()
+    panel = str(ROOT / "bin/VoicePanel.app")
     bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py"), "--port", str(port)], cwd=ROOT,
                               env={**os.environ, "BRIDGE_PORT": str(port), "HUD_PORT": str(panel_port)})
     try:
@@ -134,9 +135,9 @@ def start_panel():
         if not in_use(port):
             line(False, "The agent started", "Send me the lines above.")
             return 1
-        panel = str(ROOT / "bin/VoicePanel.app")
         subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/VoicePanel"], check=False)  # left from last time, and it would listen on other ports
-        subprocess.run(["open", "-n", "--env", f"BRIDGE_PORT={port}", "--env", f"HUD_PORT={panel_port}", panel], check=False)
+        subprocess.run(["open", "-n", "--env", f"BRIDGE_PORT={port}", "--env", f"HUD_PORT={panel_port}",
+                        "--env", "HUD_CONFIG=~/.antigravity/config-v2.json", panel], check=False)
         print("\nReady. Press Option+Space and say \"open Calculator\". Escape stops it.\n"
               "Allow the microphone when macOS asks. The first start downloads the voices and the listening model, about 1 GB;\n"
               "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n")
@@ -144,6 +145,7 @@ def start_panel():
     except KeyboardInterrupt:
         return 0
     finally:
+        subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/VoicePanel"], check=False)  # it can do nothing without the agent
         if bridge.poll() is None:  # Control+C reached it too, so give it a moment to close the rest
             try:
                 bridge.wait(5)
