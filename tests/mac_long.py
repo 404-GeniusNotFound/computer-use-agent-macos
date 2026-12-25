@@ -77,8 +77,7 @@ def main():
         step("open_app", "Calculator", app="Calculator")
         step("press", "84", screen=task.number, marks=[number(*names) for names in KEYS])
         step("open_app", "TextEdit", app="TextEdit")
-        if any(m["label"] == "New Document" for m in task.seen["marks"]):
-            step("press", "", screen=task.number, marks=[number("new document")])
+        step("new_document", "Untitled", app="TextEdit")
         page = next((m["mark"] for m in task.seen["marks"] if "textarea" in m["role"].lower().replace(" ", "")), None) or sys.exit(task.screen_now[:3000])
         step("type", "12 tickets: 84", screen=task.number, mark=page, text="12 tickets: 84")
         step("open_app", "Asha", app="Google Chrome")

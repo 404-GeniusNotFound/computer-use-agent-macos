@@ -44,6 +44,75 @@ def begin(*screens, answer=None):
     return agent, task, asked
 
 
+def window(title, *marks):
+    return {"title": title, "url": "", "text": "", "marks": list(marks)}
+
+
+class TestWhatThePersonHadOpen(unittest.TestCase):
+    """On the first real Mac, Gemini was shown a key in a .env file that happened to be open, and closed that window to get a new one."""
+    KEY = "AIzaSy" + "FAKE0fake1Fake2FAKE3fake4Fake5FAKE"
+
+    def in_app(self, *screens, request="Write Buy milk in a new TextEdit document", answer="yes"):
+        agent, task, asked = begin(*screens, answer=answer)
+        agent.request, agent.tools.surface, agent.tools.app = request, "app", "TextEdit"
+        agent.tools.new_document = lambda: agent.tools._move("new document")
+        agent.tools.at = 1
+        task.call("look", {})
+        return agent, task, asked
+
+    def test_a_secret_on_the_screen_is_not_passed_on(self):
+        _, task, _ = begin(screen(mark(1, "Setting", "textbox", f"GEMINI_API_KEY={self.KEY}"), text=f"The key is {self.KEY}"))
+        text, _ = task.call(*OPEN)
+        self.assertNotIn(self.KEY, text + task.screen_now)
+        self.assertIn("[hidden]", text)
+
+    def test_the_real_tools_hide_it_at_the_source(self):
+        tools = v2.Tools()
+        tools.surface, tools.app = "app", "TextEdit"
+        found = {"window_title": ".env", "marks": [{"role": "AXTextArea", "title": "x", "value": f"x {self.KEY}", "mark_id": 1}]}
+        with patch.object(v2.v1.Tools, "call", lambda *_, **__: ({"structuredContent": found}, "")):
+            self.assertEqual(tools.look()["marks"][0]["value"], "[hidden]")
+
+    def test_a_window_is_not_closed_unless_the_person_asked(self):
+        note = window("TextEdit: Plans", mark(3, "AXCloseButton"))
+        agent, task, asked = self.in_app(note, window("TextEdit: Open"))
+        text, wrong = task.call("press", {"screen": task.number, "marks": [3]})
+        self.assertTrue(wrong)
+        self.assertIn("new_document", text)
+        self.assertEqual((agent.tools.done, asked, task.result), ([], [], None))
+        agent, task, asked = self.in_app(note, window("TextEdit: Open"), request="close this document")
+        task.call("press", {"screen": task.number, "marks": [3]})
+        self.assertEqual((agent.tools.done, asked), (["press AXCloseButton"], ["I'm about to close TextEdit: Plans. Shall I?"]))
+
+    def test_a_new_document(self):
+        agent, task, _ = self.in_app(window("TextEdit: Plans", mark(1, "Plans", "TextArea", "Old words")), window("TextEdit: Untitled", mark(1, "", "TextArea")))
+        text, wrong = task.call("new_document", {"app": "TextEdit"})
+        self.assertFalse(wrong, text)
+        self.assertEqual(agent.tools.done, ["new document"])
+        self.assertIn("Untitled", text)
+
+    def test_a_new_document_that_was_asked_for_is_ready_before_gemini_is(self):
+        old, new = window("TextEdit: Plans", mark(1, "Plans", "TextArea", "Old words")), window("TextEdit: Untitled", mark(1, "", "TextArea"))
+        for request in ("Find the bill and write it in a new TextEdit document.", "Put Buy milk into a new document in TextEdit"):
+            agent, task, _ = self.in_app(old, new, request=request)
+            with patch.object(v2.v1, "installed_apps", return_value="Notes, TextEdit"):
+                self.assertIn("new, empty", agent.head_start(request, task))
+            self.assertEqual(agent.tools.done, ["new document"])
+            self.assertNotIn("Old words", task.screen_now)
+
+    def test_what_is_written_is_not_replaced_without_a_yes(self):
+        page = window("TextEdit: Plans", mark(1, "Page", "TextArea", "Old words"))
+        for text, questions in (("Buy milk", 1), ("Old words and new ones", 0)):
+            agent, task, asked = self.in_app(page, window("TextEdit: Plans", mark(1, "Page", "TextArea", text)), answer="no")
+            task.call("type", {"screen": task.number, "mark": 1, "text": text})
+            self.assertEqual((len(asked), len(agent.tools.done)), (questions, 1 - questions))
+
+    def test_a_field_with_something_hidden_is_left_alone(self):
+        agent, task, _ = self.in_app(window("TextEdit: Plans", mark(1, "Page", "TextArea", "[hidden]")), window("TextEdit: Open"))
+        self.assertTrue(task.call("type", {"screen": task.number, "mark": 1, "text": "Buy milk"})[1])
+        self.assertEqual(agent.tools.done, [])
+
+
 class TestChecks(unittest.TestCase):
     def test_a_risky_press_needs_a_yes(self):
         for answer, sent in (("yes please", True), ("no", False), ("what", False), ("", False)):

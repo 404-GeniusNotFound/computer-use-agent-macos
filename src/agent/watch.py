@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import agent_v2  # noqa: E402
+import private  # noqa: E402
 import second_look  # noqa: E402
 import voice_agent as v1  # noqa: E402
 
@@ -105,7 +106,7 @@ class Judge:
             place = next((n for n, line in enumerate(text) if line.strip() == conflict.theirs), 0)
             near = "\n".join(text[max(0, place - 4):place + 5])
             lines.append(f"DRAFT SAYS: {conflict.yours}\nWINDOW {conflict.window}:\n{near}")
-        self.evidence = agent_v2.cut("\n\n".join(lines), agent_v2.MAX_SCREEN)
+        self.evidence = private.mask(agent_v2.cut("\n\n".join(lines), agent_v2.MAX_SCREEN))
         deadline = time.time() + GEMINI_SECONDS
         try:
             self.brain.send("Check the draft. Start with read_evidence.")

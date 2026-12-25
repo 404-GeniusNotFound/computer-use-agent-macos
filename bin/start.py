@@ -12,8 +12,6 @@ sys.path[:0] = [str(ROOT / "src/agent"), str(ROOT / "src")]
 import agent_v2  # noqa: E402
 from daemon.client import AXDaemonClient  # noqa: E402
 
-# Not 8765 and 8767, which version 1 uses: an older copy may start by itself and keep them.
-BRIDGE_PORT, PANEL_PORT = (int(os.environ.setdefault(name, port)) for name, port in (("BRIDGE_PORT", "8775"), ("HUD_PORT", "8777")))
 PERMISSION_LINK = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
 
@@ -43,6 +41,19 @@ def in_use(port):
     with socket.socket() as link:
         link.settimeout(1)
         return link.connect_ex(("127.0.0.1", port)) == 0
+
+
+def running():
+    """The process of an agent that was started from this folder, or ''."""
+    return (says("pgrep", "-f", str(ROOT / "plugin/server/bridge_daemon.py"))[1].split() or [""])[0]
+
+
+def free_ports():
+    """Two ports that nothing else on this Mac uses. Not 8765 and 8767, which belong to version 1: an older copy may start by itself."""
+    for first in range(28765, 28865, 10):
+        if not in_use(first) and not in_use(first + 2):
+            return first, first + 2
+    sys.exit("I found no free port for the agent.")
 
 
 def controller():
@@ -110,24 +121,22 @@ def build():
 
 
 def start_panel():
-    if in_use(BRIDGE_PORT):
-        owner = says("lsof", "-nP", f"-iTCP:{BRIDGE_PORT}", "-sTCP:LISTEN")[1].splitlines()[1:]
-        line(False, "The agent can start", "An agent is already running, perhaps an older one" + (f" (process {owner[0].split()[1]})" if owner else "")
-             + ".\nStop it with Control+C in its own window, then run ./bin/start again.")
+    if other := running():
+        line(False, "The agent can start", f"It is already running (process {other}).\nStop it with Control+C in its own window, then run ./bin/start again.")
         return 1
-    bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py"), "--port", str(BRIDGE_PORT)], cwd=ROOT)
+    port, panel_port = free_ports()
+    bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py"), "--port", str(port)], cwd=ROOT,
+                              env={**os.environ, "BRIDGE_PORT": str(port), "HUD_PORT": str(panel_port)})
     try:
         deadline = time.time() + 20
-        while not in_use(BRIDGE_PORT) and bridge.poll() is None and time.time() < deadline:
+        while not in_use(port) and bridge.poll() is None and time.time() < deadline:
             time.sleep(0.2)
-        if not in_use(BRIDGE_PORT):
+        if not in_use(port):
             line(False, "The agent started", "Send me the lines above.")
             return 1
-        if in_use(PANEL_PORT):
-            print("\nThe voice panel is already open. If it is an older one, quit it from the menu bar and run ./bin/start again.")
-        else:
-            subprocess.run(["open", "-n", "--env", f"BRIDGE_PORT={BRIDGE_PORT}", "--env", f"HUD_PORT={PANEL_PORT}",
-                            str(ROOT / "bin/VoicePanel.app")], check=False)
+        panel = str(ROOT / "bin/VoicePanel.app")
+        subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/VoicePanel"], check=False)  # left from last time, and it would listen on other ports
+        subprocess.run(["open", "-n", "--env", f"BRIDGE_PORT={port}", "--env", f"HUD_PORT={panel_port}", panel], check=False)
         print("\nReady. Press Option+Space and say \"open Calculator\". Escape stops it.\n"
               "Allow the microphone when macOS asks. The first start downloads the voices and the listening model, about 1 GB;\n"
               "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n")
@@ -144,7 +153,7 @@ def start_panel():
 
 def main():
     only_check, typed = "--check" in sys.argv, "--type" in sys.argv
-    if sys.platform == "darwin" and not in_use(BRIDGE_PORT):
+    if sys.platform == "darwin" and not running():
         AXDaemonClient(auto_spawn=False).stop_daemon()  # one from before an update may still be running, with the old code
     works, calculator, compiler = check()
     if only_check:

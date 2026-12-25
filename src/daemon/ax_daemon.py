@@ -232,7 +232,8 @@ _INTERNED_NAMES = [
     'AXPosition', 'AXSize', 'AXEnabled', 'AXFocused',
     'AXPress', 'AXConfirm', 'AXCancel', 'AXShowMenu', 'AXPick',
     'AXIncrement', 'AXDecrement',
-    'AXFrontmost', 'AXRaise', 'AXMain'
+    'AXFrontmost', 'AXRaise', 'AXMain',
+    'AXMenuBar', 'AXMenuItemCmdChar', 'AXMenuItemCmdModifiers'
 ]
 
 _INTERNED_CFSTRS: Dict[str, Any] = {}
@@ -1012,6 +1013,76 @@ class AXDaemon:
             "elapsed_ms": round(elapsed_ms, 3)
         }
 
+    def window_titles(self, app_name: Optional[str] = None) -> Dict[str, Any]:
+        """The titles of all windows of an app, also of those behind others."""
+        target_pid = self.get_pid_for_name(app_name or "")
+        if self.mock or not target_pid:
+            return {"ok": True, "titles": []}
+        app_elem, windows, titles = _ax.AXUIElementCreateApplication(target_pid), c_void_p(), []
+        _ax.AXUIElementSetMessagingTimeout(app_elem, ctypes.c_float(2.0))
+        err = _ax.AXUIElementCopyAttributeValue(app_elem, _INTERNED_CFSTRS['AXWindows'], byref(windows))
+        if err == 0 and windows.value:
+            for n in range(_cf.CFArrayGetCount(windows.value)):
+                title = c_void_p()
+                if _ax.AXUIElementCopyAttributeValue(_cf.CFArrayGetValueAtIndex(windows.value, n), _INTERNED_CFSTRS['AXTitle'], byref(title)) == 0 and title.value:
+                    titles.append(_cf_to_str(title.value))
+                    _cf.CFRelease(title.value)
+            _cf.CFRelease(windows.value)
+        _cf.CFRelease(app_elem)
+        return {"ok": err == 0, "titles": titles}
+
+    def new_document(self, app_name: Optional[str] = None, pid: Optional[int] = None) -> Dict[str, Any]:
+        """Choose the menu item whose shortcut is Command+N. The menu does not open, and the app stays where it is."""
+        if self.mock:
+            return {"ok": True}
+        target_pid = pid or self.get_pid_for_name(app_name or "")
+        if not target_pid:
+            return {"ok": False, "error": f"{app_name} is not open"}
+
+        def read(elem, name):
+            """An attribute, owned by the caller, or None."""
+            found = c_void_p()
+            return found.value if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS[name], byref(found)) == 0 else None
+
+        def children(elem):
+            """The parts of an element. They are kept until this call is over."""
+            array = read(elem, 'AXChildren')
+            if not array:
+                return []
+            owned.append(array)
+            return [_cf.CFArrayGetValueAtIndex(array, n) for n in range(_cf.CFArrayGetCount(array))]
+
+        def shortcut(item):
+            letter, keys, number = read(item, 'AXMenuItemCmdChar'), read(item, 'AXMenuItemCmdModifiers'), ctypes.c_int(-1)
+            text = _cf_to_str(letter)
+            if keys:
+                _cf.CFNumberGetValue(c_void_p(keys), 9, byref(number))  # 9 is a C int, and 0 means Command alone
+            for value in (letter, keys):
+                if value:
+                    _cf.CFRelease(value)
+            return text.upper(), number.value
+
+        app_elem = _ax.AXUIElementCreateApplication(target_pid)
+        owned: List[Any] = [app_elem]
+        try:
+            _ax.AXUIElementSetMessagingTimeout(app_elem, ctypes.c_float(2.0))
+            bar = read(app_elem, 'AXMenuBar')
+            if not bar:
+                return {"ok": False, "error": f"{app_name} has no menu that can be read"}
+            owned.append(bar)
+            for title in children(bar)[1:]:  # the first is the Apple menu
+                for menu in children(title):
+                    for item in children(menu):
+                        if shortcut(item) == ("N", 0):
+                            err = _ax.AXUIElementPerformAction(item, _INTERNED_CFSTRS['AXPress'])
+                            ok = err in (0, kAXErrorCannotComplete)
+                            return {"ok": ok, "error": None if ok else f"The menu item did not react ({err})"}
+            return {"ok": False, "error": f"{app_name} has no menu item for something new"}
+        finally:
+            for value in reversed(owned):
+                if value:
+                    _cf.CFRelease(value)
+
     def set_element_value(self, mark_id: Any, value: str, attribute: str = "AXValue") -> Dict[str, Any]:
         """Set attribute value on cached element."""
         t0 = time.perf_counter()
@@ -1183,6 +1254,12 @@ class AXDaemon:
                 button=req.get("button", "left"),
                 stay_behind=bool(req.get("stay_behind", False))
             )
+
+        elif action == "windows":
+            return self.window_titles(app_name=req.get("app_name"))
+
+        elif action == "new_document":
+            return self.new_document(app_name=req.get("app_name"), pid=req.get("pid"))
 
         elif action == "click_pid":
             target_pid = req.get("pid")

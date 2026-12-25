@@ -941,7 +941,7 @@ TOOL_DEFINITIONS = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["press", "click_pid", "find_and_press", "set_value", "list_actions"],
+                    "enum": ["press", "click_pid", "find_and_press", "set_value", "list_actions", "new_document"],
                     "description": "Native actuation action type"
                 },
                 "mark_id": {
@@ -2101,6 +2101,10 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if not mock and get_daemon_client is not None:
             try:
                 client = get_daemon_client()
+                if action == "new_document":
+                    res = client.send_request({"action": action, "app_name": app_name, "pid": pid})
+                    return {"content": [{"type": "text", "text": f"New document: {res}" if res.get("ok") else f"❌ New document: {res.get('error')}"}],
+                            "isError": not res.get("ok")}
                 res = client.actuate(
                     mark_id=mark_id,
                     action=action,
@@ -2143,6 +2147,8 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             except Exception:
                 pass
 
+        if action == "new_document":
+            return {"content": [{"type": "text", "text": "❌ New document: the resident daemon did not answer"}], "isError": True}
         actuator = get_actuator(mock=mock) if get_actuator else (NativeAXActuator(mock=mock) if NativeAXActuator else None)
         if not actuator:
             return {
