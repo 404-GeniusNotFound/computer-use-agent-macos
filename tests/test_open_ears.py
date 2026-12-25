@@ -2,10 +2,14 @@
 import importlib.util
 import json
 import os
+import sys
+import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 try:
     import numpy as np
@@ -16,6 +20,16 @@ SCRIPT = Path(__file__).resolve().parents[1] / "src/voice/open_ears.py"
 spec = importlib.util.spec_from_file_location("open_ears", SCRIPT)
 open_ears = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(open_ears)
+
+
+class TestModelOnAnotherDisk(unittest.TestCase):
+    def test_nothing_is_downloaded_when_that_disk_is_not_connected(self):
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, "hub").mkdir()
+            Path(home, "hub/models--maaaaat--parakeet-ultra-onnx").symlink_to(Path(home, "unplugged"))
+            asr = types.SimpleNamespace(load_model=lambda *_, **__: self.fail("it tried to load a model"))
+            with patch.dict(os.environ, {"HF_HOME": home}), patch.dict(sys.modules, {"onnx_asr": asr}), self.assertRaises(SystemExit):
+                open_ears.load()
 
 
 @unittest.skipIf(np is None, "needs numpy")

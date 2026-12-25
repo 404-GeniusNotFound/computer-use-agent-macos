@@ -36,6 +36,9 @@ def load():
     """The chosen model. If the default can't be fetched, the original Parakeet v3 is used instead."""
     import onnx_asr
 
+    kept = os.path.join(os.environ.get("HF_HOME") or os.path.expanduser("~/.cache/huggingface"), "hub", "models--" + MODEL.replace("/", "--"))
+    if os.path.islink(kept) and not os.path.exists(kept):  # it is on another disk, so don't download hundreds of megabytes to this one
+        sys.exit(f"ears: the disk with {MODEL} is not connected. Apple's listening is used until the next start")
     try:
         return MODEL, onnx_asr.load_model(MODEL, quantization=QUANTIZATION, revision=ULTRA_VERSION if MODEL == ULTRA else None)
     except Exception as error:
