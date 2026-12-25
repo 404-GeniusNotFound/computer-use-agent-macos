@@ -175,7 +175,7 @@ final class PhononVoice: @unchecked Sendable {
         print("[HUD] Phonon stopped; using the Apple voice")
     }
 
-    /// The panel may run as bin/AntigravityHUD or from inside bin/VoicePanel.app, so look upwards.
+    /// The panel may run as bin/AntigravityHUD or from inside the app, so look upwards. The app may also have been moved.
     static func findScript(_ name: String) -> URL? {
         var folder = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
         for _ in 0..<6 {
@@ -183,7 +183,7 @@ final class PhononVoice: @unchecked Sendable {
             let script = folder.appendingPathComponent("src/voice/\(name)")
             if FileManager.default.fileExists(atPath: script.path) { return script }
         }
-        return nil
+        return AgentProcess.folder()?.appendingPathComponent("src/voice/\(name)")
     }
 
     static func findUV() -> URL? {

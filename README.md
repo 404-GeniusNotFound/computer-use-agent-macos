@@ -108,7 +108,7 @@ Needs the Swift compiler (`xcode-select --install`) and [uv](https://docs.astral
 ```bash
 bash bin/build_hud.sh
 python3 plugin/server/bridge_daemon.py &   # carries out what you say
-open bin/VoicePanel.app
+open "bin/Mac Agent.app"
 ```
 
 It also needs the Antigravity CLI (`agy`), signed in with your Google account: that is how Gemini runs without an API key. Press the panel's shortcut (Option + Space, or the one you pick in its settings) and say a task, for example "what is 12 times 7 in Calculator?". Websites open in a Chrome profile of the agent's own (`~/.antigravity/voice-chrome`), so sign in to sites there yourself once.

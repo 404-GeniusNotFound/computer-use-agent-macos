@@ -653,7 +653,7 @@ class BridgeIPCClient {
 
     /// BRIDGE_PORT points a second panel at a second bridge, for testing.
     private func address(_ text: String) -> URL? {
-        guard let port = ProcessInfo.processInfo.environment["BRIDGE_PORT"] else { return URL(string: text) }
+        guard let port = getenv("BRIDGE_PORT").map({ String(cString: $0) }) else { return URL(string: text) }
         return URL(string: text.replacingOccurrences(of: ":8765/", with: ":\(port)/"))
     }
     private let session = URLSession(configuration: .ephemeral)
@@ -682,7 +682,7 @@ class BridgeIPCClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = jsonData
-        request.timeoutInterval = 3.0
+        request.timeoutInterval = 15.0
 
         let task = session.dataTask(with: request) { data, response, error in
             var spoken: String? = nil
@@ -1216,6 +1216,7 @@ class GlobalHotkeyManager {
 
         // NSEvent local backup monitor
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.window is CommandPanel && [36, 53].contains(event.keyCode) { return event }  // it has a text field, which needs both
             if event.keyCode == 53 { // Esc
                 self?.onEscapePressed?()
                 return nil
@@ -1312,6 +1313,10 @@ class HUDPanel: NSPanel {
     // Touch & State Handlers
     var onUserTappedPill: (() -> Void)?
     var onUserRightTappedPill: (() -> Void)?
+    var onChange: (() -> Void)?
+    /// When the command panel shows everything, this one only keeps the state. `shown` is then what would be on the screen.
+    var isDrawn = true
+    private var shown = false
     private(set) var currentState: HUDState = .idle
     private(set) var currentSpeechEngine: String = "apple_on_device"
 
@@ -1342,6 +1347,18 @@ class HUDPanel: NSPanel {
     // STRICT NON-ACTIVATING OVERRIDES: Prevent focus stealing from active apps
     override var canBecomeKey: Bool { return false }
     override var canBecomeMain: Bool { return false }
+
+    override var isVisible: Bool { isDrawn ? super.isVisible : shown }
+
+    override func orderFrontRegardless() {
+        shown = true
+        if isDrawn { super.orderFrontRegardless() }
+    }
+
+    override func orderOut(_ sender: Any?) {
+        shown = false
+        super.orderOut(sender)
+    }
 
     private func setupUI() {
         let root = HUDInteractiveContentView(frame: frame)
@@ -1483,6 +1500,11 @@ class HUDPanel: NSPanel {
 
     func transitionTo(state: HUDState, animated: Bool = true) {
         self.currentState = state
+        defer { onChange?() }
+        guard isDrawn else {
+            if case .aborted = state { idleAfterAbort() }
+            return
+        }
 
         // Reset visibility of indicators
         nucleusOrbView.isHidden = true
@@ -1562,16 +1584,19 @@ class HUDPanel: NSPanel {
             subtitleLabel.frame = NSRect(x: 62, y: 14, width: 160, height: 24)
             animateToDimensions(width: 230, height: 52)
 
-            // Auto-revert back to idle after 1.8s
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
-                if case .aborted = self?.currentState {
-                    self?.transitionTo(state: .idle)
-                }
-            }
+            idleAfterAbort()
         }
 
         // Center vertical alignment of indicator container
         indicatorContainer.frame.origin.y = (frame.height - 52) / 2.0
+    }
+
+    private func idleAfterAbort() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            if case .aborted = self?.currentState {
+                self?.transitionTo(state: .idle)
+            }
+        }
     }
 
     func updateWaveform(level: Float) {
@@ -1586,7 +1611,7 @@ class HUDPanel: NSPanel {
         positionInBottomMiddle(animate: false)
         self.orderFrontRegardless()
 
-        if animated {
+        if animated && isDrawn {
             self.alphaValue = 0.0
             if let cv = self.contentView {
                 cv.wantsLayer = true
@@ -1617,7 +1642,7 @@ class HUDPanel: NSPanel {
         SpeechRecognizerManager.shared.stopRecording()
         transitionTo(state: .idle, animated: false)
 
-        if animated {
+        if animated && isDrawn {
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.25 // Smooth fade out and dismiss over 250ms
                 context.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -1660,6 +1685,7 @@ class HUDPanel: NSPanel {
     func endWork(after seconds: Double) {
         isWorking = false
         workTimer?.invalidate()
+        onChange?()
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self = self, !self.isWorking else { return }
             if case .listening = self.currentState { return }
@@ -1717,6 +1743,7 @@ class HUDLocalServer {
     private var listener: NWListener?
     weak var panel: HUDPanel?
     var onAsk: ((String) -> Void)?
+    var onSpeak: ((String) -> Void)?
 
     init(panel: HUDPanel?) {
         self.panel = panel
@@ -1798,8 +1825,8 @@ class HUDLocalServer {
             }
         } else if method == "POST" && path == "/speak" {
             if let text = bodyData["text"] as? String {
-                DispatchQueue.main.async {
-                    LocalTTSManager.shared.speak(text)
+                DispatchQueue.main.async { [weak self] in
+                    if let onSpeak = self?.onSpeak { onSpeak(text) } else { LocalTTSManager.shared.speak(text) }
                 }
                 return httpResponse(code: 200, body: "{\"status\":\"ok\",\"spoken\":\"\(text)\"}")
             }
@@ -1872,6 +1899,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var panel: HUDPanel!
     var server: HUDLocalServer!
 
+    let commandPanel = CommandPanel()
+    private var agentIsReady = !AgentProcess.needed
+    private var waiting: String?       // a request that was typed before the agent was ready
+    private var voiceIsSetUp = false
+    private var lastWasTyped = false   // then the answer is shown and not spoken
+    private var skippedSetup = false
+    private var controlTimer: Timer?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         PhononVoice.shared.start()
         if HUDConfigManager.shared.config.speechEngine == OpenEars.engineName { OpenEars.shared.start() }
@@ -1879,45 +1914,163 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         panel = HUDPanel()
-        // On launch, the panel is hidden (orderOut(nil))
-        panel.alphaValue = 0.0
+        // The command panel draws what this one knows
+        panel.isDrawn = false
         panel.orderOut(nil)
+        panel.onChange = { [weak self] in
+            guard let self = self else { return }
+            self.commandPanel.show(state: self.panel.currentState, working: self.panel.isWorking)
+        }
+        setupCommandPanel()
 
         server = HUDLocalServer(panel: panel)
         server.onAsk = { [weak self] question in self?.askAndListen(question) }
-        server.start(port: UInt16(ProcessInfo.processInfo.environment["HUD_PORT"] ?? "") ?? 8767)
+        server.onSpeak = { [weak self] text in
+            guard let self = self else { return }
+            self.commandPanel.show(answer: text)
+            if !self.lastWasTyped { LocalTTSManager.shared.speak(text) }
+        }
+        if AgentProcess.needed {
+            AgentProcess.shared.onNews = { [weak self] news in self?.hear(news) }
+            commandPanel.show(notice: "Starting. This takes a few seconds.")
+            AgentProcess.shared.start()
+        } else {
+            server.start(port: getenv("HUD_PORT").flatMap { UInt16(String(cString: $0)) } ?? 8767)
+        }
 
         // Integrate Menu Bar Status Item
-        HUDStatusItem.shared.setup(panel: panel, onTriggerVoice: { [weak self] in
-            guard let self = self else { return }
-            if case .listening = self.panel.currentState {
-                self.finishVoiceRecognition()
-            } else {
-                self.panel.summon(animated: true) { [weak self] in
-                    self?.startVoiceRecognition()
-                }
-            }
-        })
+        HUDStatusItem.shared.setup(panel: panel, onTriggerVoice: { [weak self] in self?.speakOrSend() })
+        HUDStatusItem.shared.onShowPanel = { [weak self] in self?.commandPanel.open() }
+        HUDStatusItem.shared.onHidePanel = { [weak self] in self?.commandPanel.orderOut(nil) }
 
         setupHotkeys()
-        setupSpeech()
+        if !AgentProcess.needed || (Permissions.microphone && Permissions.speech) { setupSpeech() }
         setupConversationalMode()
         startStdinListener()
+        commandPanel.orderFrontRegardless()
     }
 
-    private func setupHotkeys() {
-        GlobalHotkeyManager.shared.onOptionSpacePressed = { [weak self] in
-            guard let self = self else { return }
-            if case .listening = self.panel.currentState {
-                // Pressing Command + Space again while listening finishes/submits immediately
-                self.finishVoiceRecognition()
-            } else {
-                // Pressing Command + Space summons the panel at bottom-center with a spring scale/fade-in and immediately starts voice recording
-                self.panel.summon(animated: true) { [weak self] in
-                    self?.startVoiceRecognition()
+    /// Clicking the app again, in the Dock or in Finder, brings the panel back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        commandPanel.open()
+        return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        AgentProcess.shared.stop()
+    }
+
+    // MARK: - The command panel
+
+    private func setupCommandPanel() {
+        commandPanel.onSubmit = { [weak self] text in self?.submitTyped(text) }
+        commandPanel.onMicrophone = { [weak self] in self?.speakOrSend() }
+        commandPanel.onStop = { GlobalHotkeyManager.shared.onEscapePressed?() }
+        commandPanel.onMenu = { button in HUDStatusItem.shared.showMenu(under: button) }
+    }
+
+    /// What the agent's process reports: its ports, that it is ready, or what is wrong.
+    private func hear(_ news: [String: Any]) {
+        if let bridge = news["bridge"] as? Int, let own = news["panel"] as? Int, let port = UInt16(exactly: own) {
+            setenv("BRIDGE_PORT", String(bridge), 1)
+            server.start(port: port)
+        }
+        if let trouble = news["trouble"] as? String {
+            agentIsReady = false
+            let link = (news["link"] as? String).flatMap(URL.init(string:))
+            commandPanel.show(notice: trouble, button: link == nil ? "Try again" : "Open the page") {
+                guard let link = link else { return AgentProcess.shared.restart() }
+                NSWorkspace.shared.open(link)
+            }
+            troubleShown = true
+        } else if news["ready"] != nil {
+            agentIsReady = true
+            troubleShown = false
+            commandPanel.show(notice: "")
+            offerSetup()
+            if let text = waiting {
+                waiting = nil
+                submitTyped(text)
+            }
+        } else if news["ended"] != nil {
+            agentIsReady = false
+            panel.endWork(after: 0)
+            if !troubleShown {
+                commandPanel.show(notice: "The agent stopped. What it wrote is in ~/.antigravity/run-v2/panel.log.", button: "Start again") { [weak self] in
+                    self?.commandPanel.show(notice: "Starting.")
+                    AgentProcess.shared.start()
                 }
             }
         }
+    }
+    private var troubleShown = false
+
+    /// One explanation and one button for everything macOS wants to be asked. Typing works without the microphone, and websites work without control.
+    private func offerSetup() {
+        guard AgentProcess.needed, !skippedSetup else { return }
+        let voice = Permissions.voiceCanBeAsked, control = !Permissions.control
+        guard voice || control else { return }
+        let wants = [control ? "control your apps" : "", voice ? "use the microphone and turn speech into text" : ""].filter { !$0.isEmpty }.joined(separator: ", and ")
+        commandPanel.show(notice: "macOS will ask you to let Mac Agent \(wants). You can also start with a website now.", button: "Allow…") { [weak self] in
+            self?.askForEverything()
+        }
+    }
+
+    private func askForEverything() {
+        let control = { [weak self] in
+            guard let self = self else { return }
+            self.setupSpeech()
+            guard !Permissions.control else { return self.commandPanel.show(notice: "") }
+            Permissions.askForControl()
+            self.commandPanel.show(notice: "Now turn on Mac Agent in System Settings. I'll notice when it's on.", button: "Open System Settings") {
+                Permissions.openSettings("Privacy_Accessibility")
+            }
+            self.controlTimer?.invalidate()
+            self.controlTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] timer in
+                guard Permissions.control else { return }
+                timer.invalidate()
+                self?.agentIsReady = false
+                self?.commandPanel.show(notice: "Thank you. Starting again with that.")
+                AgentProcess.shared.restart()
+            }
+        }
+        if Permissions.voiceCanBeAsked { Permissions.askForVoice(then: control) } else { control() }
+    }
+
+    private func submitTyped(_ text: String) {
+        guard agentIsReady else {
+            waiting = text
+            if !troubleShown { commandPanel.show(notice: "Starting. Then I'll do: \(text)") }
+            return
+        }
+        lastWasTyped = true
+        listenAfterSpeaking = false
+        SpeechRecognizerManager.shared.stopRecording()
+        LocalTTSManager.shared.stop()
+        send(text)
+    }
+
+    /// The microphone button: start listening, or send what was said so far.
+    private func speakOrSend() {
+        if case .listening = panel.currentState { return finishVoiceRecognition() }
+        guard agentIsReady else { return }
+        if AgentProcess.needed && !(Permissions.microphone && Permissions.speech) {
+            if Permissions.voiceCanBeAsked {
+                return Permissions.askForVoice { [weak self] in
+                    self?.setupSpeech()
+                    if Permissions.microphone { self?.speakOrSend() }
+                }
+            }
+            if !Permissions.microphone {
+                return commandPanel.show(notice: "The microphone is turned off for Mac Agent.", button: "Open System Settings") { Permissions.openSettings("Privacy_Microphone") }
+            }
+        }
+        commandPanel.orderFrontRegardless()
+        panel.summon(animated: true) { [weak self] in self?.startVoiceRecognition() }
+    }
+
+    private func setupHotkeys() {
+        GlobalHotkeyManager.shared.onOptionSpacePressed = { [weak self] in self?.speakOrSend() }
 
         GlobalHotkeyManager.shared.onEscapePressed = { [weak self] in
             guard let self = self else { return }
@@ -1963,6 +2116,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupSpeech() {
+        guard !voiceIsSetUp else { return }
+        voiceIsSetUp = true
         SpeechRecognizerManager.shared.onInterimTranscript = { [weak self] text in
             guard let self = self else { return }
             if case .listening = self.panel.currentState {
@@ -1997,6 +2152,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Speak a question from the agent, then open the microphone once for the answer.
     private func askAndListen(_ question: String) {
+        commandPanel.show(question: question)
+        guard !lastWasTyped else { return panel.showWork(question) }
         let ask = { [weak self] in
             guard let self = self else { return }
             self.panel.transitionTo(state: .actuating(action: question))
@@ -2075,16 +2232,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        lastWasTyped = false
+        send(trimmed)
+    }
+
+    private func send(_ trimmed: String) {
         SpeechRecognizerManager.shared.expectsAnswer = false
+        commandPanel.show(answer: "")
+        if !panel.isVisible { panel.summon(animated: false) }
         panel.transitionTo(state: .thinking(message: trimmed))
 
         BridgeIPCClient.shared.postTranscript(transcript: trimmed, isFinal: true) { [weak self] ok, spoken in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                let actionMsg = spoken ?? "Sent to Chat"
-                self.panel.transitionTo(state: .actuating(action: actionMsg))
+                guard ok || spoken != nil else {
+                    self.commandPanel.show(answer: "The agent did not answer. Please try again.")
+                    return self.panel.dismissUnlessWorking()
+                }
+                if case .thinking = self.panel.currentState { self.panel.transitionTo(state: .actuating(action: spoken ?? "")) }
                 if let spoken = spoken, !spoken.isEmpty {
-                    LocalTTSManager.shared.speak(spoken)
+                    if !self.panel.isWorking { self.commandPanel.show(answer: spoken) }
+                    if !self.lastWasTyped { LocalTTSManager.shared.speak(spoken) }
                     if HUDConfigManager.shared.config.mode != "conversational" {
                         let delay = max(1.5, Double(spoken.count) * 0.065)
                         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -2526,6 +2694,39 @@ func runSelfTests() -> Int32 {
     assert(!card.isVisible, "FAIL: Ignore must take the card away")
     print("✓ Test 14: Second look card PASSED")
 
+    // Test 15: the command panel
+    let command = CommandPanel()
+    var sent: [String] = []
+    command.onSubmit = { sent.append($0) }
+    command.orderFrontRegardless()
+    assert(command.isVisible && !command.canBecomeMain && command.styleMask.contains(.nonactivatingPanel), "FAIL: it must show without bringing the app to the front")
+    let small = command.frame.height
+    command.open()
+    command.field.stringValue = "  open Notes "
+    _ = command.control(command.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+    assert(sent == ["open Notes"] && command.field.stringValue.isEmpty, "FAIL: Return must send what was typed")
+    assert(!command.isKeyWindow && command.isVisible, "FAIL: the keyboard must go back to the other app")
+    command.show(state: .actuating(action: "Opening Notes"), working: true)
+    assert(command.message.stringValue == "Opening Notes" && !command.stopButton.isHidden && command.frame.height > small, "FAIL: the step and Stop must show")
+    command.show(question: "I'm about to press Send. Shall I?")
+    assert(!command.yesButton.isHidden && !command.noButton.isHidden, "FAIL: a question needs Yes and No")
+    command.yesButton.performClick(nil)
+    assert(sent.last == "Yes" && command.yesButton.isHidden, "FAIL: Yes must be sent once")
+    command.show(question: "Which file do you mean?")
+    assert(command.yesButton.isHidden, "FAIL: this question can't be answered with yes")
+    command.show(answer: "Done.")
+    command.show(state: .idle, working: false)
+    assert(command.message.stringValue == "Done." && command.stopButton.isHidden, "FAIL: the answer must stay, and Stop must go")
+    let hidden = HUDPanel()
+    hidden.isDrawn = false
+    hidden.showWork("Opening Notes")
+    assert(hidden.isVisible && !NSApp.orderedWindows.contains(hidden), "FAIL: only one panel may be drawn")
+    hidden.endWork(after: 0)
+    hidden.dismiss(animated: true)
+    assert(!hidden.isVisible && !GlobalHotkeyManager.shared.holdsEscape, "FAIL: Escape must go back to the other apps")
+    command.orderOut(nil)
+    print("✓ Test 15: Command panel PASSED")
+
     print("==================================================")
     print(" ALL HUD INVARIANTS AND TESTS PASSED (0 ERRORS)")
     print("==================================================")
@@ -2570,10 +2771,30 @@ struct AntigravityHUDMain {
         setvbuf(stdout, nil, _IOLBF, 0)  // each line at once, also when bin/start sends them to a file
         let args = CommandLine.arguments
 
+        if let at = args.firstIndex(of: "--pictures"), at + 1 < args.count {
+            _ = NSApplication.shared
+            return CommandPanel.savePictures(to: URL(fileURLWithPath: args[at + 1]))
+        }
+        if let at = args.firstIndex(of: "--icon"), at + 1 < args.count {
+            _ = NSApplication.shared
+            return CommandPanel.saveIcon(to: URL(fileURLWithPath: args[at + 1]))
+        }
+
         if args.contains("--test") {
             let code = runSelfTests()
             exit(code)
         }
+
+        if AgentProcess.needed, let id = Bundle.main.bundleIdentifier,
+           let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0 != .current }), let place = other.bundleURL {
+            // Already open, perhaps as another copy of the app: show that one's panel instead
+            let done = DispatchSemaphore(value: 0)
+            NSWorkspace.shared.openApplication(at: place, configuration: .init()) { _, _ in done.signal() }
+            _ = done.wait(timeout: .now() + 5)
+            return
+        }
+        AgentProcess.log()
+        AgentProcess.prepareEnvironment()
 
         let app = NSApplication.shared
         let delegate = AppDelegate()

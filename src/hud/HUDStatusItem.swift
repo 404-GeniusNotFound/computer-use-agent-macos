@@ -16,6 +16,8 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     private(set) var contextMenu: NSMenu?
     public weak var panel: HUDPanel?
     var onTriggerVoice: (() -> Void)?
+    var onShowPanel: (() -> Void)?
+    var onHidePanel: (() -> Void)?
 
     override init() {
         super.init()
@@ -32,7 +34,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         if let button = item.button {
             button.image = createTemplateIcon()
             button.imagePosition = .imageOnly
-            button.toolTip = "Antigravity HUD (Left-click for Settings, Right-click for Menu)"
+            button.toolTip = "Mac Agent"
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.action = #selector(handleStatusButtonClick(_:))
             button.target = self
@@ -43,7 +45,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     }
 
     private func createTemplateIcon() -> NSImage {
-        if let symbol = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Antigravity HUD") {
+        if let symbol = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Mac Agent") {
             symbol.isTemplate = true
             return symbol
         }
@@ -79,7 +81,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     @objc private func configDidChange(_ notification: Notification) {
         let config = (notification.object as? HUDConfig) ?? HUDConfigManager.shared.config
         let modeDisplay = config.mode == "conversational" ? "Conversational" : "Single-Shot"
-        statusItem?.button?.toolTip = "Antigravity HUD (\(modeDisplay))"
+        statusItem?.button?.toolTip = "Mac Agent (\(modeDisplay))"
     }
 
     // MARK: - Menu Bar Button Action
@@ -104,7 +106,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     // MARK: - Contextual Menu
 
     private func buildContextMenu() {
-        let menu = NSMenu(title: "Antigravity Menu")
+        let menu = NSMenu(title: "Mac Agent")
         menu.delegate = self
         self.contextMenu = menu
     }
@@ -114,7 +116,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         menu.removeAllItems()
 
         // 1. Header (Brand)
-        let header = NSMenuItem(title: "Antigravity Brain HUD", action: nil, keyEquivalent: "")
+        let header = NSMenuItem(title: "Mac Agent", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
 
@@ -126,6 +128,12 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
+        for (title, act) in [("Show Panel", #selector(menuShowPanel)), ("Hide Panel", #selector(menuHidePanel))] {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+
         // 3. Settings / Preferences
         let settingsItem = NSMenuItem(title: "Settings & Preferences...", action: #selector(menuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
@@ -135,7 +143,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         let config = HUDConfigManager.shared.config
         let hotkey = config.hotkey
         let hotkeyDisplay = hotkey == "command_space" ? "⌘Space" : (hotkey == "option_space" ? "⌥Space" : (hotkey == "command_shift_space" ? "⇧⌘Space" : "⌃Space"))
-        let voiceItem = NSMenuItem(title: "Trigger Dictation (\(hotkeyDisplay))", action: #selector(menuTriggerVoice), keyEquivalent: "")
+        let voiceItem = NSMenuItem(title: "Speak a Task (\(hotkeyDisplay))", action: #selector(menuTriggerVoice), keyEquivalent: "")
         voiceItem.target = self
         menu.addItem(voiceItem)
 
@@ -156,10 +164,19 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         menu.addItem(NSMenuItem.separator())
 
         // 6. Quit Action
-        let quitItem = NSMenuItem(title: "Quit Antigravity", action: #selector(menuQuit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Mac Agent", action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
     }
+
+    /// The same menu, from the button in the panel.
+    func showMenu(under view: NSView) {
+        updateContextMenu()
+        contextMenu?.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
+    }
+
+    @objc private func menuShowPanel() { onShowPanel?() }
+    @objc private func menuHidePanel() { onHidePanel?() }
 
     private func showContextMenu(_ button: NSStatusBarButton) {
         updateContextMenu()

@@ -1,6 +1,8 @@
 """The steps behind ./bin/start: check, explain what to fix, try one task, and start the voice panel."""
+import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -14,6 +16,7 @@ sys.path[:0] = [str(ROOT / "src/agent"), str(ROOT / "src")]
 import agent_v2  # noqa: E402
 from daemon.client import AXDaemonClient  # noqa: E402
 
+APP = ROOT / "bin/Mac Agent.app"
 PANEL_LOG = Path.home() / ".antigravity/run-v2/panel.log"  # only of the last start, and it stays on this Mac
 PERMISSION_LINK = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
@@ -122,7 +125,7 @@ def try_calculator():
 
 
 def build():
-    panel, sources = ROOT / "bin/VoicePanel.app/Contents/MacOS/VoicePanel", [ROOT / "bin/build_hud.sh", *(ROOT / "src/hud").iterdir()]
+    panel, sources = APP / "Contents/MacOS/MacAgent", [ROOT / "bin/build_hud.sh", *(ROOT / "src/hud").iterdir()]
     if panel.exists() and panel.stat().st_mtime > max(source.stat().st_mtime for source in sources):
         return True
     print("\nBuilding the voice panel. This takes about a minute the first time.")
@@ -146,10 +149,10 @@ def tell_when_listening_is_ready():
 
 def start_panel():
     if other := running():
-        line(False, "The agent can start", f"It is already running (process {other}).\nStop it with Control+C in its own window, then run ./bin/start again.")
+        line(False, "The agent can start", f"It is already running (process {other}).\nQuit Mac Agent in the menu bar, or press Control+C in the window it was started from. Then run ./bin/start again.")
         return 1
     port, panel_port = free_ports()
-    panel = str(ROOT / "bin/VoicePanel.app")
+    panel = str(APP)
     bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py"), "--port", str(port)], cwd=ROOT,
                               env={**os.environ, "BRIDGE_PORT": str(port), "HUD_PORT": str(panel_port)})
     try:
@@ -159,7 +162,7 @@ def start_panel():
         if not in_use(port):
             line(False, "The agent started", "Send me the lines above.")
             return 1
-        subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/VoicePanel"], check=False)  # left from last time, and it would listen on other ports
+        subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/MacAgent"], check=False)  # left from last time, and it would listen on other ports
         PANEL_LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         PANEL_LOG.write_text("")
         PANEL_LOG.chmod(0o600)
@@ -174,7 +177,7 @@ def start_panel():
                 time.sleep(0.5)
             if bridge.poll() is not None:
                 return 1
-        print("\nReady. Press Option+Space and say \"open Calculator\". Escape stops it.\n"
+        print("\nReady. Click the panel and type a task, or press Option+Space and say \"open Calculator\". Escape stops it.\n"
               "Allow the microphone when macOS asks. The listening model needs about half a minute after each start. The first start downloads the voices and the listening model, about 1 GB;\n"
               "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n", flush=True)
         threading.Thread(target=tell_when_listening_is_ready, daemon=True).start()
@@ -182,7 +185,7 @@ def start_panel():
     except KeyboardInterrupt:
         return 0
     finally:
-        subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/VoicePanel"], check=False)  # it can do nothing without the agent
+        subprocess.run(["pkill", "-f", f"{panel}/Contents/MacOS/MacAgent"], check=False)  # it can do nothing without the agent
         if bridge.poll() is None:  # Control+C reached it too, so give it a moment to close the rest
             try:
                 bridge.wait(5)
@@ -190,7 +193,63 @@ def start_panel():
                 bridge.kill()
 
 
+def serve():
+    """Run the agent for the app, which reads one line of JSON for each piece of news. It ends when the app closes our input."""
+    def tell(**news):
+        print(json.dumps(news), flush=True)
+    if other := running():
+        tell(trouble=f"Another copy of the agent is running (process {other}). Close the Terminal window it runs in, then try again.")
+        return 1
+    AXDaemonClient(auto_spawn=False).stop_daemon()  # one that Terminal started would work with Terminal's permission
+    if not agent_v2.Antigravity(None).available():
+        tell(trouble="Google's Antigravity CLI is missing. Install it, then sign in once with the account that has your AI plan.", link="https://antigravity.google/")
+        return 1
+    port, panel_port = free_ports()
+    tell(bridge=port, panel=panel_port)
+    bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py"), "--port", str(port)], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=sys.stderr,
+                              env={**os.environ, "BRIDGE_PORT": str(port), "HUD_PORT": str(panel_port)}, start_new_session=True)
+
+    def end_with_the_app():
+        while sys.stdin.buffer.read(1024):
+            pass
+        if bridge.poll() is None:
+            bridge.send_signal(signal.SIGINT)
+    threading.Thread(target=end_with_the_app, daemon=True).start()
+    deadline = time.time() + 20
+    while not in_use(port) and bridge.poll() is None and time.time() < deadline:
+        time.sleep(0.1)
+    if in_use(port):
+        tell(ready=True)
+    elif bridge.poll() is None:
+        bridge.kill()
+    try:
+        bridge.wait()
+    finally:
+        AXDaemonClient(auto_spawn=False).stop_daemon()
+    return 0
+
+
+def install():
+    """Build the app, put it where Spotlight and the Dock find it, and open it."""
+    if line(says("xcode-select", "-p")[0] == 0, "Apple's command line tools", "Run: xcode-select --install") and build():
+        place = Path.home() / "Applications" / APP.name
+        place.parent.mkdir(exist_ok=True)
+        subprocess.run(["pkill", "-f", f"{place}/Contents/MacOS/MacAgent"], check=False)  # the copy from before this update
+        deadline = time.time() + 10
+        while running() and time.time() < deadline:  # its agent ends with it
+            time.sleep(0.2)
+        subprocess.run(["ditto", str(APP), str(place)], check=True)
+        subprocess.run(["open", str(place)], check=False)
+        print(f"\nMac Agent is in {place.parent}. From now on, open it from there or with Spotlight. You can drag it to the Dock.")
+        return 0
+    return 1
+
+
 def main():
+    if "--serve" in sys.argv:
+        return serve()
+    if "--app" in sys.argv:
+        return install()
     only_check, typed = "--check" in sys.argv, "--type" in sys.argv
     if sys.platform == "darwin" and not running():
         AXDaemonClient(auto_spawn=False).stop_daemon()  # one from before an update may still be running, with the old code

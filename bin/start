@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Sets up and starts version 2 of the agent on a Mac. Safe to run again: it skips what is already done.
 #   ./bin/start            check everything, try one task, then start the voice panel
+#   ./bin/start --app      build the app "Mac Agent", which needs no Terminal, and put it in your Applications folder
 #   ./bin/start --check    only check, and say how to fix what is missing
 #   ./bin/start --type     talk to it by typing, without the voice panel
 set -euo pipefail

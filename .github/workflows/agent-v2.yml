@@ -2,9 +2,9 @@ name: agent v2
 on:
   push:
     branches: [main]
-    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/real_tasks.py, tests/test_saved.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
+    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/mac_app.sh, tests/real_tasks.py, tests/test_saved.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
   pull_request:
-    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/real_tasks.py, tests/test_saved.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
+    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/mac_app.sh, tests/real_tasks.py, tests/test_saved.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
 permissions:
   contents: read
 concurrency:
@@ -44,6 +44,10 @@ jobs:
         if: always()
         timeout-minutes: 3
         run: bin/AntigravityHUD --test
+      - name: The app starts the agent by itself
+        if: always()
+        timeout-minutes: 3
+        run: bash tests/mac_app.sh
       - name: The Mac tools' own tests
         if: always()
         timeout-minutes: 3

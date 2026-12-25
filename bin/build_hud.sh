@@ -55,13 +55,25 @@ mkdir -p "$WORKSPACE_ROOT/bin"
 
 chmod +x "$OUTPUT_BIN"
 
-# A small app around the panel, so macOS can ask for the microphone and speech recognition
-APP="$WORKSPACE_ROOT/bin/VoicePanel.app"
-mkdir -p "$APP/Contents/MacOS"
+# The app around the panel. It can be opened with a double-click, and macOS asks about it by name.
+APP="$WORKSPACE_ROOT/bin/Mac Agent.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORKSPACE_ROOT/src/hud/Info.plist" "$APP/Contents/Info.plist"
-cp "$OUTPUT_BIN" "$APP/Contents/MacOS/VoicePanel"
+/usr/libexec/PlistBuddy -c "Add :AgentFolder string $WORKSPACE_ROOT" "$APP/Contents/Info.plist"  # so that it can be moved to Applications
+cp "$OUTPUT_BIN" "$APP/Contents/MacOS/MacAgent"
+ICONS="$(mktemp -d)/AppIcon.iconset"
+mkdir -p "$ICONS"
+if "$OUTPUT_BIN" --icon "$ICONS/large.png" && [ -s "$ICONS/large.png" ]; then
+    for size in 16 32 128 256 512; do
+        sips -z $size $size "$ICONS/large.png" --out "$ICONS/icon_${size}x${size}.png" >/dev/null
+        sips -z $((size * 2)) $((size * 2)) "$ICONS/large.png" --out "$ICONS/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    rm "$ICONS/large.png"
+    iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/AppIcon.icns"
+fi
 codesign --force --sign - "$APP" 2>/dev/null
-echo "Open it with: open bin/VoicePanel.app"
+rm -rf "$WORKSPACE_ROOT/bin/VoicePanel.app"  # its name before
+echo "Open it with a double-click: $APP"
 
 echo "=================================================="
 echo " BUILD SUCCEEDED: $OUTPUT_BIN"

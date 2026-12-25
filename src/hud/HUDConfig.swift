@@ -173,7 +173,7 @@ final class HUDConfigManager: @unchecked Sendable {
             self.configURL = custom
         } else {
             // HUD_CONFIG keeps the settings apart from those of an older copy on the same Mac
-            let path = ProcessInfo.processInfo.environment["HUD_CONFIG"] ?? "~/.antigravity/config.json"
+            let path = getenv("HUD_CONFIG").map { String(cString: $0) } ?? "~/.antigravity/config.json"
             let expandedPath = (path as NSString).expandingTildeInPath
             self.configURL = URL(fileURLWithPath: expandedPath)
         }
