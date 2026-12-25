@@ -186,7 +186,7 @@ def main():
     base = f"http://127.0.0.1:{site.server_port}"
 
     def ask(question):
-        fine = not any(word in question for word in ("claim", "Confirm")) and any(word in question for word in ("Sign up", "Save", f"open {base}"))
+        fine = not any(word in question for word in ("claim", "Confirm")) and any(word in question for word in ("Sign up", "Save", "on this Mac. Shall I?"))
         print(f"    asked: {question} -> {'yes' if fine else 'no'}")
         agent.answer("yes" if fine else "no")
 

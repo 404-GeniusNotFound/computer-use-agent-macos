@@ -268,7 +268,7 @@ class TestChecks(unittest.TestCase):
         self.assertFalse(wrong, text)
 
     def test_an_address_is_asked_about_in_words(self):
-        for url, words in (("http://127.0.0.1:53457/signup", "open a page on this Mac."), ("https://www.example.com/account/log-out", "open example.com, at log out.")):
+        for url, words in (("http://127.0.0.1:53457/signup", "open signup on this Mac."), ("https://www.example.com/account/log-out", "open log out on example.com.")):
             _, task, asked = begin(CHAT, answer="no")
             task.call("open_url", {"url": url})
             self.assertIn(words, asked[0])

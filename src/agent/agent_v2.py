@@ -180,6 +180,12 @@ def acts_by_itself(url):
     return bool(LINK_THAT_ACTS & {part.lower() for part in parts.path.split("/")})
 
 
+def in_words(url):
+    """The site of an address, as someone would say it."""
+    host = urlsplit(url).hostname or ""
+    return "this Mac" if host == "localhost" or host.startswith("127.") else host.removeprefix("www.")
+
+
 def question_for(step, last_typed, seen):
     """The question to ask before a risky step, or '' if the step is safe. It names the place, as read from the screen."""
     question = v1.question_for(step, last_typed)
@@ -196,13 +202,11 @@ def question_for(step, last_typed, seen):
         if step["action"] == "type" and step["target"]["role"].lower().replace(" ", "") == "textarea" and there.strip() and not mine and v1.plain(there) not in v1.plain(step["text"]):
             return f"I'm about to replace what is written in {seen['title'][:80]}. Shall I?"
     if step["action"] == "open_url" and acts_by_itself(step["url"]):
-        parts = urlsplit(step["url"])
-        host = parts.hostname or ""
-        where = "a page on this Mac" if host == "localhost" or host.startswith("127.") else host.removeprefix("www.")
-        what = next((part.replace("-", " ") for part in parts.path.split("/") if part.lower() in LINK_THAT_ACTS), "")
-        return f"I'm about to open {where}{f', at {what}' if what else ''}. Shall I?"
-    place = urlsplit(seen["url"]).hostname or seen["title"][:60].strip(" :")
-    return f"In {place}: {question}" if question and place else question
+        parts = [part.lower() for part in urlsplit(step["url"]).path.split("/") if part]
+        page = next((part for part in parts if part in LINK_THAT_ACTS), parts[-1] if parts and re.fullmatch(r"[a-z][a-z-]{1,30}", parts[-1]) else "")
+        return f"I'm about to open {page.replace('-', ' ') + ' on ' if page else ''}{in_words(step['url'])}. Shall I?"
+    place = in_words(seen["url"]) or seen["title"][:60].strip(" :")
+    return f"{'On' if place == 'this Mac' else 'In'} {place}: {question}" if question and place else question
 
 
 def understood(answer):
@@ -296,15 +300,17 @@ class Tools(v1.Tools):
     def open_url(self, url):
         if not self.chrome.connect():
             Path(v1.CHROME_PROFILE).mkdir(parents=True, exist_ok=True)
+            failed = None
             try:
                 self.call("launch_browser", action="launch", url="about:blank", port=v1.CHROME_PORT, user_data_dir=v1.CHROME_PROFILE,
                           headless=os.environ.get("MAC_AGENT_HEADLESS") == "1")
-            except ToolError:
-                deadline = time.time() + 20  # the very first start of Chrome can take longer than the launcher waits
-                while not self.chrome.running():
-                    if time.time() > deadline:
-                        raise
-                    time.sleep(0.3)
+            except ToolError as error:
+                failed = error
+            deadline = time.time() + 20  # the very first start of Chrome can take longer than the launcher waits
+            while not self.chrome.running():
+                if time.time() > deadline:
+                    raise failed or ToolError("Chrome did not start.")
+                time.sleep(0.3)
         self.surface, self.app = "web", "Chrome"
         self.in_chrome(self.chrome.open, url)
 
@@ -741,6 +747,7 @@ class Antigravity:
         self.command = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
         self.process = self.events = self.folder = self.server = None
         self.trouble = ""  # the last error it reported while it was trying again
+        self.strayed = ""  # what it tried to use besides our tools
         self.lock = threading.RLock()
 
     def available(self):
@@ -789,7 +796,7 @@ The tools of the "{SERVER}" server:
             self.close()
             if not self.available():
                 raise Unavailable("The Antigravity CLI is not installed. Install it, then run `agy login` once.")
-            self.trouble = ""
+            self.trouble = self.strayed = ""
             self.folder = tempfile.TemporaryDirectory(prefix="mac-agent-", ignore_cleanup_errors=True)  # only this user can open it
             folder = os.path.realpath(self.folder.name)
             agent = Path(folder, ".agents/agents", AGENT, "agent.md")
@@ -815,6 +822,7 @@ The tools of the "{SERVER}" server:
 
             def read():
                 for line in output:
+                    self.strayed = self.strayed or self.outside_in(line)  # at once, so that no tool of ours still acts
                     events.put(line)
                 events.put(None)
             threading.Thread(target=read, daemon=True).start()
@@ -856,7 +864,7 @@ The tools of the "{SERVER}" server:
         elif method == "tools/list":
             reply["result"] = {"tools": self.tools}
         elif method == "tools/call":
-            text, wrong = self.handler(given.get("name"), given.get("arguments") or {})
+            text, wrong = ("The task has ended. Do nothing more.", True) if self.strayed else self.handler(given.get("name"), given.get("arguments") or {})
             reply["result"] = {"content": [{"type": "text", "text": text}], "isError": wrong}
         else:
             reply["error"] = {"code": -32601, "message": f"Method not found: {method}"}
@@ -898,6 +906,13 @@ The tools of the "{SERVER}" server:
             self.close()
             raise RuntimeError(f"Gemini tried to use something it isn't allowed to ({used}), so I stopped it.")
         return event
+
+    def outside_in(self, line):
+        try:
+            event = json.loads(line)
+            return self.outside(event["step_update"]) if event.get("event") == "step_update" else ""
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return ""  # next() deals with it
 
     def outside(self, step):
         """The name of a step that is not one of our tools, or ''. The permissions above block it first; this ends the run."""
