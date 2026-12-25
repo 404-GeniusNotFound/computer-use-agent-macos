@@ -78,7 +78,7 @@ RULES = """You control a Mac for the person speaking, using only the tools of th
 How to work:
 1. Open what you need with open_app or open_url. Use a website when the app is not installed.
 2. Each tool answers with the screen as it is now: its number, its controls and its text. Pass that screen number to press and type, with the number of the control.
-3. Read the new screen after every step. If nothing changed, try another way. When you already know several steps on one screen, send them together with steps: it is much faster.
+3. Read the new screen after every step. If nothing changed, try another way. Every call costs the person two or three seconds, so make as few as you can: send all steps that you already know on one screen together with steps, and use then_finish with the last one.
 4. A task can go through several apps and sites. Note what you need from one screen before you leave it. A link may open a new tab: the other tabs are listed as "browser tab" controls.
 5. When the screen shows that the task is finished, call finish. Copy the exact words that prove it into "evidence", and tell the person the result in "say".
 6. If it can't be done, for example because a sign-in is needed, call give_up and say why.
@@ -109,18 +109,21 @@ MAX_SCREEN = 8500
 
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 SCREEN = {"type": "integer", "description": "The number of the screen you read the control from"}
+THEN_FINISH = {"type": "object", "required": ["say", "evidence"], "additionalProperties": False, "properties": {"say": TEXT, "evidence": TEXT},
+               "description": "Only with the last step of the task: ends it at once if these words then appear on the screen, which saves a call. "
+                              "Evidence is what you expect to see, such as the result of a calculation. If it doesn't appear you get the screen as usual."}
 TOOLS = [
     tool("look", "Read the screen again without changing anything."),
     tool("open_app", "Open or switch to a Mac app, for example Calculator or Notes. Chrome goes back to the web pages you had open, as you left them.", ["app"], app=TEXT),
-    tool("new_document", "Start a new, empty document, note or window in a Mac app, such as TextEdit. Opens the app if needed.", ["app"], app=TEXT),
+    tool("new_document", "Start a new, empty document, note or window in a Mac app, such as TextEdit, and write text in it if you give any. Opens the app if needed.", ["app"], app=TEXT, text=TEXT, then_finish=THEN_FINISH),
     tool("open_url", "Open a full https address in the agent's own Chrome.", ["url"], url=TEXT),
     tool("press", f"Press one control, or up to {MAX_LIST} in order, such as the keys of a calculation.", ["screen", "marks"],
-         screen=SCREEN, marks={"type": "array", "items": NUMBER, "minItems": 1, "maxItems": MAX_LIST}),
-    tool("type", "Put text into a field, replacing what is there. This does not press Return. Also picks from a list of choices, and sets a date (2026-12-31) or time (18:30).", ["screen", "mark", "text"], screen=SCREEN, mark=NUMBER, text=TEXT),
-    tool("steps", f"Do up to {MAX_LIST} steps in order on one screen, such as filling in a form. Stops early if a control has gone or needs a yes.",
+         screen=SCREEN, marks={"type": "array", "items": NUMBER, "minItems": 1, "maxItems": MAX_LIST}, then_finish=THEN_FINISH),
+    tool("type", "Put text into a field, replacing what is there. This does not press Return. Also picks from a list of choices, and sets a date (2026-12-31) or time (18:30).", ["screen", "mark", "text"], screen=SCREEN, mark=NUMBER, text=TEXT, then_finish=THEN_FINISH),
+    tool("steps", f"Do up to {MAX_LIST} steps in order on one screen, such as filling in a whole form and pressing its button. Stops early if a control has gone.",
          ["screen", "steps"], screen=SCREEN, steps={"type": "array", "minItems": 1, "maxItems": MAX_LIST, "items": {
              "type": "object", "required": ["action"], "additionalProperties": False, "properties": {
-                 "action": {"type": "string", "enum": ["press", "type", "enter", "scroll"]}, "mark": NUMBER, "text": TEXT}}}),
+                 "action": {"type": "string", "enum": ["press", "type", "enter", "scroll"]}, "mark": NUMBER, "text": TEXT}}}, then_finish=THEN_FINISH),
     tool("enter", "Press Return in the field you just typed in. Websites only."),
     tool("scroll", "Move a web page, or the list in the middle of it. Down unless you say otherwise.", direction={"type": "string", "enum": ["down", "up", "top", "bottom"]}),
     tool("back", "Go back to the page before this one. Websites only."),
@@ -433,6 +436,7 @@ class Task:
         self.last_typed, self.calls, self.acted, self.failures = None, 0, 0, 0
         self.result = None  # (worked, message) once the task has ended
         self.record, self.evidence, self.changed = [], "", False  # what was done, in case the person wants to save it
+        self.ready = ""  # a page that was opened before Gemini was asked
         self.answered, self.waits = time.time(), []  # when Gemini last had something to go on, and how long it then took to choose each step
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
@@ -496,7 +500,11 @@ class Task:
                     self.end(False, "That took too many steps, so I stopped.")
                     raise Refused("That was too many steps. The task has ended.")
                 self.agent.log(f"[agent] tool: {name} {json.dumps(arguments, ensure_ascii=False)[:200]}")
-                answer = self.own_words(self.run(name, arguments))
+                before = v1.screen_text(self.seen)
+                answer = self.run(name, arguments)
+                if isinstance(arguments.get("then_finish"), dict) and not self.result:
+                    answer = self.finish_at_once(arguments["then_finish"], before, answer)
+                answer = self.own_words(answer)
                 return self.agent.heard() + answer, False  # after the step, so that nothing said is lost if it is refused
             except Refused as refused:
                 self.agent.log(f"[agent] refused: {refused}")
@@ -520,6 +528,9 @@ class Task:
         return private.mask(re.sub("THE PERSON ADDED", "the page says", text, flags=re.I))
 
     def run(self, name, given):
+        ready, self.ready = self.ready, ""
+        if name == "open_url" and ready and ready == given.get("url"):
+            return f"It is already open.\n{self.show(self.seen)}"
         if name == "look":
             return self.show(self.agent.look_settled())
         if name in ("finish", "give_up") and not self.agent.notes.empty():
@@ -544,7 +555,13 @@ class Task:
                 self.take(self.step("open_app", None, app=app))
             if self.result:
                 return "The task has ended. Do nothing more."
-            step = {"action": name, "app": tools.app, "url": "", "text": "", "target": None, "direction": "down"}
+            answer = self.take({"action": name, "app": tools.app, "url": "", "text": "", "target": None, "direction": "down"})
+            pages = [m for m in self.seen["marks"] if m["role"].lower().replace(" ", "") == "textarea"]
+            if not given.get("text"):
+                return answer
+            if len(pages) != 1 or pages[0]["value"].strip():
+                return f"The text is not written yet, because it is not clear where.\n{answer}"
+            step = self.step("type", self.number, mark=pages[0]["mark"], text=given["text"])
         elif name in ("open_app", "open_url", "enter", "scroll", "back"):
             step = self.step(name, None, app=given.get("app"), url=given.get("url"), direction=given.get("direction"))
         else:
@@ -643,20 +660,35 @@ class Task:
         """Steps chosen together from one screen. Each is checked again on the screen as it is when its turn comes."""
         if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_LIST or not all(isinstance(step, dict) for step in steps):
             raise Refused(f"Give 1 to {MAX_LIST} steps.")
-        answer, chosen_from = "", self.screens.get(screen)
+        answer, chosen_from, smooth = "", self.screens.get(screen), True
         for place, given in enumerate(steps):
             if chosen_from is not None:
                 self.screens[screen] = chosen_from  # every step makes a new screen, and a long list must not outlive its own
             if given.get("action") not in ("press", "type", "enter", "scroll"):
                 raise Refused(f"Did the first {place}. '{given.get('action')}' can't be part of a list.\n{self.show(self.seen)}")
             step = self.step(given["action"], screen, mark=given.get("mark"), text=given.get("text"))
-            if place and question_for(step, self.last_typed, self.seen):
+            # The last step may ask, such as the button of a form that has just been filled in, but only if all before it went as planned.
+            if place and not (smooth and place + 1 == len(steps)) and question_for(step, self.last_typed, self.seen):
                 what = step["target"]["label"] if step["target"] else "Return"
                 raise Refused(f"Did the first {place}. '{what}' needs a call of its own.\n{self.show(self.seen)}")
             if place and not self.agent.notes.empty():
                 raise Refused(f"Did the first {place}, then stopped because the person said something.\n{self.show(self.seen)}")
             answer = self.take(step, more=place + 1 < len(steps))
+            smooth = smooth and answer.startswith(("Done", "The field already"))
         return answer
+
+    def finish_at_once(self, given, before, answer):
+        """End the task without another call if what Gemini expected has appeared. In any doubt it gets the screen and decides itself."""
+        say, proof, now = str(given.get("say") or "").strip(), v1.plain(str(given.get("evidence") or "")), v1.screen_text(self.seen)
+        known = f"{now} {v1.plain(self.agent.request)}"
+        typed = any(proof in v1.plain(step.get("text") or "") for step in self.record)
+        last = self.record[-1]["action"] if self.record else ""
+        if (not say or not proof or not answer.startswith("Done") or not self.agent.notes.empty() or proof not in now or proof in before
+                or last != "type" and typed  # still in the field, which does not show that it was sent
+                or not all(number in known for number in re.findall(r"\d+(?:[.,:]\d+)*", say))):
+            return f"Not ended yet. Look whether the task is done.\n{answer}"
+        self.evidence = str(given["evidence"])
+        return self.end(True, say)
 
     def finish(self, say, evidence):
         proof = v1.plain(evidence)
@@ -1181,6 +1213,14 @@ class AgentV2(v1.VoiceAgent):
     def head_start(self, request, task):
         """Open the app that the request names before Gemini is asked. It saves a whole turn, because Gemini would do that first."""
         words = " ".join(request.split()).rstrip(".!?")
+        address = re.search(r"https?://[^\s,;\"'<>)]+", words)
+        named = re.match(rf"(?:please )?(?:open|go to) ({'|'.join(SITES)})(?:,| and| then)\s", words, re.I)
+        if (address or named) and not re.match(r"(how|why|don'?t|do not|never)\b", words, re.I):
+            _, wrong = task.call("open_url", {"url": address[0].rstrip(".") if address else SITES[named[1].casefold()]})
+            self.check_stop()
+            task.failures = 0
+            task.ready = "" if wrong else address[0].rstrip(".") if address else SITES[named[1].casefold()]
+            return f"{task.ready} is already open.\n" if task.ready else ""
         apps = sorted((a for a in v1.installed_apps().split(", ") if a), key=len, reverse=True)
         if not apps or re.match(r"(how|why|don'?t|do not|never)\b", words, re.I):
             return ""
