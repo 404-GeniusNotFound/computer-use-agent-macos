@@ -1656,11 +1656,18 @@ class ChromeBridgeDaemon:
             elif agent.waiting:
                 agent.answer(q)
                 reply = ""  # the agent speaks for itself once it has heard the answer
+            elif answer := self.small_talk(q):
+                reply = answer
             elif hasattr(agent, "steer") and agent.steer(q):
                 reply = "Okay."  # version 2 takes it into account in the task that is running
             else:
                 reply = "I'm still on the last task. Say stop if you want me to leave it."
             return {"ok": True, "intent": "agent_reply", "spoken_response": reply,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+
+        # A greeting or the time needs no Gemini, which would take seconds to say hello
+        if answer := self.small_talk(q):
+            return {"ok": True, "intent": "conversation", "spoken_response": answer,
                     "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
         # Version 2 does plain commands itself, with its own checks. The rules below click without asking first.
@@ -1827,7 +1834,8 @@ class ChromeBridgeDaemon:
         if injected:
             spoken_response = f"Submitted: {q[:35]}"
         elif agent is not None and agent.start(q):
-            return {"ok": True, "intent": "agent_task", "spoken_response": "On it.",
+            question = re.match(r"(what|who|when|where|why|how|which|is|are|was|were|did|does|do)\b", lower_q)
+            return {"ok": True, "intent": "agent_task", "spoken_response": "Let me check." if question else "On it.",
                     "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
         else:
             spoken_response = self._synthesize_droid_response(q)
@@ -1840,6 +1848,17 @@ class ChromeBridgeDaemon:
             "spoken_response": spoken_response,
             "latency_ms": round(latency_ms, 2)
         }
+
+    @staticmethod
+    def small_talk(text: str) -> str:
+        """An instant answer to a greeting or the like, or '' for everything else and for version 1."""
+        if os.environ.get("MAC_AGENT_ENGINE", "v2") == "v1":
+            return ""
+        folder = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "agent"))
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+        import small_talk
+        return small_talk.reply(text)
 
     def voice_agent_for(self, payload: Dict[str, Any], needs_gemini: bool = True):
         """The Gemini agent that does spoken tasks, or None in tests or when `agy` is not installed.

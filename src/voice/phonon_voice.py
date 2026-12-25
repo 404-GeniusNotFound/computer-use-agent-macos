@@ -7,6 +7,7 @@
 The panel keeps this process running and writes one JSON line per request:
     {"id": 3, "text": "The song is playing.", "voice": "Juniper"}
     {"stop": 3}
+    {"warm": true}    get ready: after a long pause macOS may have moved the model out of memory
 Each reply is a JSON line. A line with "bytes" is followed by that many bytes
 of mono float32 audio at 24 kHz.
 
@@ -45,7 +46,9 @@ def serve(tts, lines, out):
         for line in lines:
             try:
                 request = json.loads(line)
-                if "stop" in request:
+                if "warm" in request:
+                    requests.put(request)
+                elif "stop" in request:
                     with lock:
                         newest[0] = max(newest[0], int(request["stop"]) + 1)
                 else:
@@ -60,6 +63,10 @@ def serve(tts, lines, out):
     threading.Thread(target=read, daemon=True).start()
     send({"ready": True, "rate": tts.sample_rate})
     while (request := requests.get()) is not None:
+        if "warm" in request:
+            if requests.empty():  # not when something is waiting to be said
+                tts.synth("Ready.", voice=VOICES[0])
+            continue
         number = request["id"]
         try:
             with tts.stream(request["text"], voice=pick(request.get("voice"))) as audio:

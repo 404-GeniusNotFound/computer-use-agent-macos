@@ -89,6 +89,14 @@ final class PhononVoice: @unchecked Sendable {
         return send(request)
     }
 
+    /// Called when the person begins to speak, so that the answer doesn't wait for the model.
+    func warm() {
+        lock.lock()
+        let running = ready
+        lock.unlock()
+        if running { _ = send(["warm": true]) }
+    }
+
     func stop() {
         lock.lock()
         let spoken = current

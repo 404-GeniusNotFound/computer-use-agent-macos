@@ -739,6 +739,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     private(set) var latestRMS: Float = 0.0
     private(set) var peakRMS: Float = 0.0
     private var lastVoiceActivityTime: Date = Date()
+    private var lastTextChange = Date()
     private var silenceTimer: Timer?
 
     // Audio RMS Energy Gate (< 0.025 RMS) & Minimum Directive Word Count Filters
@@ -806,7 +807,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         }
         // Minimum word count filter: single phantom syllables are rejected
         let words = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-        guard words.count >= (expectsAnswer || saysStop(trimmed) ? 1 : SpeechRecognizerManager.minDirectiveWordCount) else {
+        guard words.count >= (expectsAnswer || saysStop(trimmed) || isWholeInOneWord(trimmed) ? 1 : SpeechRecognizerManager.minDirectiveWordCount) else {
             return false
         }
         return true
@@ -816,6 +817,31 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     func saysStop(_ transcript: String) -> Bool {
         let words = transcript.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
         return !words.isEmpty && words.count <= 3 && words.contains { ["stop", "cancel", "abort"].contains($0) }
+    }
+
+    /// "Hi" and "thanks" are whole sentences. Other single words are more often noise.
+    func isWholeInOneWord(_ transcript: String) -> Bool {
+        let word = transcript.lowercased().trimmingCharacters(in: CharacterSet.letters.inverted)
+        return ["hi", "hello", "hey", "namaste", "thanks", "bye", "goodbye", "yes", "no", "okay", "ok", "continue"].contains(word)
+    }
+
+    /// How long to wait in silence before sending: short when what was said is complete, and the usual pause when more may come.
+    func pause(after transcript: String) -> TimeInterval {
+        let usual = max(0.8, min(4.0, vadSilenceThreshold))
+        let words = transcript.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        guard let first = words.first, let last = words.last else { return usual }
+        if saysStop(transcript) || isWholeInOneWord(transcript) { return 0.5 }
+        if isShortCommand(transcript) { return min(0.8, usual) }
+        let goesOn = ["and", "then", "to", "the", "a", "an", "on", "in", "for", "of", "with", "from", "at", "my", "or", "but", "so", "because", "um", "uh", "write", "say"].contains(last)
+        guard !goesOn, let end = transcript.trimmingCharacters(in: .whitespacesAndNewlines).last, ".?!".contains(end) else { return usual }
+        let asks = end == "?" || ["hi", "hello", "hey", "thank", "good", "how", "what", "who", "when", "where", "why", "which"].contains(first)
+        return min(asks && words.count >= 2 ? 0.8 : 1.2, usual)
+    }
+
+    /// Whether to send now. The sound decides, because the text of the open model comes a moment later. In a noisy room, where it is never quiet, the text does.
+    func isTimeToSend(_ transcript: String, silentFor silent: TimeInterval, unchangedFor unchanged: TimeInterval) -> Bool {
+        let wait = pause(after: transcript)
+        return silent >= wait && unchanged >= 0.35 || unchanged >= wait * 1.5
     }
 
     /// "Open Notes", "scroll down": complete as they are, so there is no need to wait for more.
@@ -937,37 +963,17 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         latestTranscript = text
         onInterimTranscript?(text)
 
-        // Audio RMS Gated Silence Detector:
-        // Dynamically bound to vadSilenceThreshold (0.8s - 4.0s).
-        // Audio RMS gating prevents brief mid-sentence pauses from prematurely triggering submission.
-        // Minimum word count and RMS energy gate (< 0.025 RMS) prevent spurious ambient noise submissions.
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            self.silenceTimer?.invalidate()
-            let usual = max(0.8, min(4.0, self.vadSilenceThreshold))
-            let threshold = saysStop(trimmed) ? 0.5 : isShortCommand(trimmed) ? min(1.0, usual) : usual
-            self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold, repeats: false) { [weak self] _ in
-                guard let self = self else { return }
-                let elapsed = Date().timeIntervalSince(self.lastVoiceActivityTime)
-                // If user is actively making sound or voiced recently (< 70% threshold elapsed), postpone
-                if self.latestRMS >= SpeechRecognizerManager.minAudioRMSEnergyThreshold || elapsed < (threshold * 0.70) {
-                    self.silenceTimer?.invalidate()
-                    self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold * 0.40, repeats: false) { [weak self] _ in
-                        guard let self = self else { return }
-                        if self.isValidDirective(transcript: self.latestTranscript) {
-                            self.onSilenceDetected?()
-                        } else {
-                            print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
-                        }
-                    }
-                } else {
-                    if self.isValidDirective(transcript: self.latestTranscript) {
-                        self.onSilenceDetected?()
-                    } else {
-                        print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
-                    }
-                }
-            }
+        lastTextChange = Date()
+        guard silenceTimer == nil else { return }
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
+            guard let self = self else { return timer.invalidate() }
+            let now = Date(), said = self.latestTranscript
+            guard self.isTimeToSend(said, silentFor: now.timeIntervalSince(self.lastVoiceActivityTime), unchangedFor: now.timeIntervalSince(self.lastTextChange)),
+                  self.isValidDirective(transcript: said) else { return }  // noise and stray syllables are not sent
+            print("[HUD] Sent \(Int(now.timeIntervalSince(self.lastVoiceActivityTime) * 1000)) ms after the last sound")
+            timer.invalidate()
+            self.silenceTimer = nil
+            self.onSilenceDetected?()
         }
     }
 
@@ -1668,6 +1674,12 @@ class HUDPanel: NSPanel {
         }
     }
 
+    /// The same after a while, when the person may have begun to speak again.
+    func dismissUnlessBusy() {
+        if case .listening = currentState { return }
+        dismissUnlessWorking()
+    }
+
     // MARK: - Showing what the agent is doing
 
     private(set) var isWorking = false
@@ -1946,6 +1958,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         HUDStatusItem.shared.onShowPanel = { [weak self] in self?.commandPanel.open() }
         HUDStatusItem.shared.onHidePanel = { [weak self] in self?.commandPanel.orderOut(nil) }
 
+        if !UserDefaults.standard.bool(forKey: "ConversationIsDefault") {  // once, so that turning it off in the menu lasts
+            UserDefaults.standard.set(true, forKey: "ConversationIsDefault")
+            HUDConfigManager.shared.update { $0.mode = "conversational" }
+        }
+
         setupHotkeys()
         if !AgentProcess.needed || (Permissions.microphone && Permissions.speech) { setupSpeech() }
         setupConversationalMode()
@@ -2047,6 +2064,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         lastWasTyped = true
+        inConversation = false
         listenAfterSpeaking = false
         SpeechRecognizerManager.shared.stopRecording()
         LocalTTSManager.shared.stop()
@@ -2079,6 +2097,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             // Pressing Escape aborts and fades out
             self.listenAfterSpeaking = false
+            self.inConversation = false
             SpeechRecognizerManager.shared.expectsAnswer = false
             self.panel.triggerEmergencyAbort()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -2175,22 +2194,36 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.startVoiceRecognition()
                 return
             }
-            if HUDConfigManager.shared.config.mode == "conversational" {
-                // If the panel is in actuating state (finished speaking), auto-rearm microphone
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    guard let self = self else { return }
-                    if case .actuating = self.panel.currentState {
-                        print("[HUD] Conversational mode: TTS finished speaking -> auto-re-arming voice recognition")
-                        self.startVoiceRecognition()
-                    }
-                }
-            }
+            guard HUDConfigManager.shared.config.mode == "conversational", self.inConversation else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.listenForMore() }
         }
     }
 
-    private func startVoiceRecognition() {
+    private var inConversation = false  // the last request was spoken, so the next one may be as well
+    private var followUp = 0
+    private static let followUpSeconds = 8.0
+
+    /// After an answer, listen for a while without a click. If nothing is said, the microphone goes off by itself.
+    private func listenForMore() {
+        guard inConversation, !panel.isWorking else { return }
+        if case .listening = panel.currentState { return }
+        if !panel.isVisible { panel.summon(animated: false) }
+        startVoiceRecognition(quietly: true)
+        followUp += 1
+        let mine = followUp
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.followUpSeconds) { [weak self] in
+            guard let self = self, self.followUp == mine, case .listening(let heard) = self.panel.currentState, heard.isEmpty else { return }
+            self.inConversation = false
+            self.panel.dismissUnlessWorking()
+        }
+    }
+
+    private func startVoiceRecognition(quietly: Bool = false) {
+        followUp += 1
+        LocalTTSManager.shared.stop()  // or it would hear itself
+        PhononVoice.shared.warm()
         let soundName = HUDConfigManager.shared.config.activationSound
-        if soundName != "None" && !soundName.isEmpty {
+        if !quietly && soundName != "None" && !soundName.isEmpty {
             NSSound(named: soundName)?.play()
         }
         panel.transitionTo(state: .listening(transcript: ""))
@@ -2236,6 +2269,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         lastWasTyped = false
+        inConversation = true
         send(trimmed)
     }
 
@@ -2259,13 +2293,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     if HUDConfigManager.shared.config.mode != "conversational" {
                         let delay = max(1.5, Double(spoken.count) * 0.065)
                         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                            self?.panel.dismissUnlessWorking()
+                            self?.panel.dismissUnlessBusy()
                         }
                     }
                 } else {
                     // When voice submission finishes, display brief action feedback, then smoothly fade out and dismiss (orderOut(nil) over 250ms)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                        self?.panel.dismissUnlessWorking()
+                        self?.panel.dismissUnlessBusy()
                     }
                 }
             }
@@ -2729,6 +2763,16 @@ func runSelfTests() -> Int32 {
     assert(!hidden.isVisible && !GlobalHotkeyManager.shared.holdsEscape, "FAIL: Escape must go back to the other apps")
     command.orderOut(nil)
     print("✓ Test 15: Command panel PASSED")
+
+    // Test 16: when to send what was said
+    speechManager.setSimulatedPeakRMS(0.2)
+    speechManager.vadSilenceThreshold = 2.0
+    assert(speechManager.isValidDirective(transcript: "Hi.") && !speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: a greeting is a request, a stray word is not")
+    assert(speechManager.pause(after: "Hi.") == 0.5 && speechManager.pause(after: "How are you?") == 0.8 && speechManager.pause(after: "Write a note about the trip.") == 1.2, "FAIL: what is complete must be sent soon")
+    assert(speechManager.pause(after: "Open Notes and write.") == 2.0 && speechManager.pause(after: "Find me a train from Mysuru to") == 2.0, "FAIL: what goes on must not be cut off")
+    assert(speechManager.isTimeToSend("Hi.", silentFor: 0.5, unchangedFor: 0.4) && !speechManager.isTimeToSend("Hi.", silentFor: 0.2, unchangedFor: 0.4), "FAIL: it must wait until it is quiet")
+    assert(speechManager.isTimeToSend("Hi.", silentFor: 0, unchangedFor: 0.8), "FAIL: noise must not keep it waiting for ever")
+    print("✓ Test 16: When to send PASSED")
 
     print("==================================================")
     print(" ALL HUD INVARIANTS AND TESTS PASSED (0 ERRORS)")

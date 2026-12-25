@@ -151,12 +151,12 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
 
         // 5. Turn-Taking Mode Toggles
         let currentMode = config.mode
-        let singleShotItem = NSMenuItem(title: "Mode: Single-Shot", action: #selector(menuSelectSingleShot), keyEquivalent: "")
+        let singleShotItem = NSMenuItem(title: "Listen Only When I Click", action: #selector(menuSelectSingleShot), keyEquivalent: "")
         singleShotItem.target = self
         singleShotItem.state = (currentMode != "conversational") ? .on : .off
         menu.addItem(singleShotItem)
 
-        let conversationalItem = NSMenuItem(title: "Mode: Conversational", action: #selector(menuSelectConversational), keyEquivalent: "")
+        let conversationalItem = NSMenuItem(title: "Keep Listening After an Answer", action: #selector(menuSelectConversational), keyEquivalent: "")
         conversationalItem.target = self
         conversationalItem.state = (currentMode == "conversational") ? .on : .off
         menu.addItem(conversationalItem)
