@@ -260,6 +260,15 @@ class TestChecks(unittest.TestCase):
                             "then_finish": {"say": "Sent.", "evidence": "I'll reach by 6"}})
         self.assertIsNone(task.result)
 
+    def test_a_result_that_was_cleared_and_came_back_is_new(self):
+        keys = mark(1, "All Clear"), mark(2, "Equals")
+        old, cleared = screen(*keys, text="816"), screen(*keys, text="0")
+        for between, ended in ((cleared, True), (screen(*keys, text="816 again"), False)):
+            _, task, _ = begin(old, between, old)
+            task.call(*OPEN)
+            task.call("press", {"screen": task.number, "marks": [1, 2], "then_finish": {"say": "It is 816.", "evidence": ["816"]}})
+            self.assertEqual(task.result, (True, "It is 816.") if ended else None)
+
     def test_the_first_page_is_opened_before_gemini_is_asked(self):
         for request, opened in (("Read https://example.com/a, then add it up.", "https://example.com/a"), ("Open youtube and play a song", "https://www.youtube.com"),
                                 ("Don't open https://example.com", None), ("Tell me about youtube", None)):

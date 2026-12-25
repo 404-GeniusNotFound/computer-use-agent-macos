@@ -443,6 +443,7 @@ class Task:
         self.result = None  # (worked, message) once the task has ended
         self.record, self.evidence, self.changed = [], "", False  # what was done, in case the person wants to save it
         self.before = ""  # the screen that the latest call began with
+        self.passed = []  # the screens since then, one for each step
         self.ready = ""  # a page that was opened before Gemini was asked
         self.answered, self.waits = time.time(), []  # when Gemini last had something to go on, and how long it then took to choose each step
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
@@ -472,6 +473,7 @@ class Task:
     def show(self, seen):
         """Remember a screen and describe it for Gemini."""
         self.number, self.seen = self.number + 1, seen
+        self.passed.append(v1.screen_text(seen))
         self.agent.screen_number = self.number
         self.screens[self.number] = seen
         self.screens = {number: kept for number, kept in self.screens.items() if number > self.number - 5}
@@ -507,7 +509,7 @@ class Task:
                     self.end(False, "That took too many steps, so I stopped.")
                     raise Refused("That was too many steps. The task has ended.")
                 self.agent.log(f"[agent] tool: {name} {json.dumps(arguments, ensure_ascii=False)[:200]}")
-                self.before = v1.screen_text(self.seen)
+                self.before, self.passed = v1.screen_text(self.seen), []
                 answer = self.run(name, arguments)
                 if isinstance(arguments.get("then_finish"), dict) and not self.result:
                     answer = self.finish_at_once(arguments["then_finish"], answer)
@@ -566,7 +568,7 @@ class Task:
             pages = [m for m in self.seen["marks"] if m["role"].lower().replace(" ", "") == "textarea"]
             if not given.get("text"):
                 return answer
-            self.before = v1.screen_text(self.seen)  # the words may well be on the screen that it came from
+            self.before, self.passed = v1.screen_text(self.seen), []  # the words may well be on the screen that it came from
             if len(pages) != 1 or pages[0]["value"].strip():
                 return f"The text is not written yet, because it is not clear where.\n{answer}"
             step = self.step("type", self.number, mark=pages[0]["mark"], text=given["text"])
@@ -693,8 +695,9 @@ class Task:
 
         def whole(words, text):
             return re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text)
+        earlier = [self.before, *self.passed]  # a result that was cleared on the way and then came back is new
         proof = next((v1.plain(str(w)) for w in (words if isinstance(words, list) else [words or ""])
-                      if v1.plain(str(w)) and whole(v1.plain(str(w)), now) and not whole(v1.plain(str(w)), self.before)), "")
+                      if v1.plain(str(w)) and whole(v1.plain(str(w)), now) and not all(whole(v1.plain(str(w)), text) for text in earlier)), "")
         trouble = {found[0] for found in WENT_WRONG.finditer(now)} - {found[0] for found in WENT_WRONG.finditer(self.before)}
         known = re.sub(r"(?<=\d),(?=\d)", "", " ".join([now, self.agent.request, *(step.get("text") or "" for step in self.record)]))
         typed = any(proof in v1.plain(step.get("text") or "") for step in self.record)
