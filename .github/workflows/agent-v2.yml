@@ -63,12 +63,6 @@ jobs:
         timeout-minutes: 3
         env: {MAC_AGENT_HEADLESS: "${{ matrix.machine == 'macos-26-intel' && '1' || '0' }}", MAC_AGENT_CHROME_PORT: "9445", MAC_AGENT_CHROME_PROFILE: "${{ runner.temp }}/chrome-long"}
         run: python3 tests/mac_long.py
-      # TextEdit hung on these Macs in every sample while it waited for the icon service, also before the agent had done anything.
-      - name: Restart the icon service of macOS
-        if: always()
-        run: |
-          ps axo pid,etime,time,command | grep -i "[i]conservices" || true
-          sudo killall -9 iconservicesd iconservicesagent TextEdit || true
       - name: The tasks for the real Gemini, rehearsed without it
         if: always()
         timeout-minutes: 3
