@@ -433,6 +433,7 @@ class Task:
         self.last_typed, self.calls, self.acted, self.failures = None, 0, 0, 0
         self.result = None  # (worked, message) once the task has ended
         self.record, self.evidence, self.changed = [], "", False  # what was done, in case the person wants to save it
+        self.answered, self.waits = time.time(), []  # when Gemini last had something to go on, and how long it then took to choose each step
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
         try:
@@ -485,6 +486,7 @@ class Task:
         """Carry out one tool call. Returns (text for Gemini, whether it is an error)."""
         with self.lock:  # one step at a time, even if Gemini asks for several at once
             began, asked = time.time(), self.agent.asking_seconds
+            self.waits.append(began - self.answered)
             try:
                 self.check_stop()
                 if self.result:
@@ -509,7 +511,8 @@ class Task:
                 self.agent.log(f"[agent] {name} failed: {error}")
                 return self.own_words(str(self.failed(f"{name} failed: {error}", "I tried three times and it didn't work."))), True
             finally:
-                self.busy_seconds += time.time() - began - (self.agent.asking_seconds - asked)
+                self.answered = time.time()
+                self.busy_seconds += self.answered - began - (self.agent.asking_seconds - asked)
 
     @staticmethod
     def own_words(text):
@@ -1226,6 +1229,7 @@ class AgentV2(v1.VoiceAgent):
                 return task.result
             self.turn_open = True
             self.tasks += 1
+            task.answered, task.waits = time.time(), []
             self.brain.send(f"{'A NEW REQUEST. ' if self.tasks > 1 else ''}THE PERSON SAID: {request}\n{self.heard()}{ready}\n{task.screen_now}")
             while task.result is None:
                 self.check_stop()
@@ -1274,7 +1278,8 @@ class AgentV2(v1.VoiceAgent):
                 if repeat and self.mend and not task.changed:
                     saved.keep(saved.make(self.mend["name"], self.mend["request"], task.record, task.result[1], task.evidence))
             spent = time.time() - started - (self.asking_seconds - asked)
-            self.log(f"[agent] took {spent:.1f} s: {task.busy_seconds:.1f} s on the Mac, the rest waiting for Gemini. {task.calls} calls")
+            self.log(f"[agent] took {spent:.1f} s: {task.busy_seconds:.1f} s on the Mac, the rest waiting for Gemini. {task.calls} calls"
+                     + (f", which it chose after {', '.join(f'{wait:.1f}' for wait in task.waits)} s" if task.waits else ""))
             self.last_end = time.time()
             self.task = None  # from here on, no tool call does anything
 
