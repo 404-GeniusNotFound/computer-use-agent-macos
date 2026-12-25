@@ -32,8 +32,12 @@ READ = r"""
     copy.querySelectorAll('select,textarea').forEach(field => field.remove());
     return copy.textContent;
   };
+  const whole = el => {  // a name that is cut short on the page often has the rest in its title
+    const shown = tidy(el.innerText), start = shown.replace(/\s*(\.\.\.|…)$/, '');
+    return start && start !== shown && tidy(el.title).startsWith(start) ? el.title : shown;
+  };
   const labelOf = el => tidy(nameIn(el.labels?.[0]) || el.ariaLabel || (el.getAttribute('aria-labelledby') && byId(el, el.getAttribute('aria-labelledby'))) ||
-    (el.tagName === 'SELECT' ? '' : el.innerText) || el.placeholder || el.title || (/^(submit|button|reset)$/.test(el.type) && el.value) ||
+    (el.tagName === 'SELECT' ? '' : whole(el)) || el.placeholder || el.title || (/^(submit|button|reset)$/.test(el.type) && el.value) ||
     el.querySelector('img[alt]:not([alt=""])')?.alt || el.querySelector('svg title')?.textContent || el.name).slice(0, 90);
   const valueOf = el => {
     if (/^(checkbox|radio)$/.test(el.type)) return el.checked ? 'on' : 'off';
