@@ -853,7 +853,9 @@ The tools of the "{SERVER}" server:
     def fell_back(self):
         """Whether Antigravity could not load our agent file and quietly used its default agent, which has more tools."""
         try:
-            return "falling back to default" in Path(self.folder.name, "log.txt").read_text(errors="replace")
+            log = Path(self.folder.name, "log.txt").read_text(errors="replace")
+            # agy 1.6.1 also writes these words on every run about its own settings folder, which has nothing to do with the agent.
+            return any("falling back to default" in line and "GeminiDir" not in line for line in log.splitlines())
         except (OSError, AttributeError):
             return False
 

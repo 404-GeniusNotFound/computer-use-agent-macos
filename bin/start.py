@@ -12,7 +12,8 @@ sys.path[:0] = [str(ROOT / "src/agent"), str(ROOT / "src")]
 import agent_v2  # noqa: E402
 from daemon.client import AXDaemonClient  # noqa: E402
 
-BRIDGE_PORT, PANEL_PORT = 8765, 8767
+# Not 8765 and 8767, which version 1 uses: an older copy may start by itself and keep them.
+BRIDGE_PORT, PANEL_PORT = (int(os.environ.setdefault(name, port)) for name, port in (("BRIDGE_PORT", "8775"), ("HUD_PORT", "8777")))
 PERMISSION_LINK = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
 
@@ -114,7 +115,7 @@ def start_panel():
         line(False, "The agent can start", "An agent is already running, perhaps an older one" + (f" (process {owner[0].split()[1]})" if owner else "")
              + ".\nStop it with Control+C in its own window, then run ./bin/start again.")
         return 1
-    bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py")], cwd=ROOT)
+    bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py"), "--port", str(BRIDGE_PORT)], cwd=ROOT)
     try:
         deadline = time.time() + 20
         while not in_use(BRIDGE_PORT) and bridge.poll() is None and time.time() < deadline:
@@ -125,7 +126,8 @@ def start_panel():
         if in_use(PANEL_PORT):
             print("\nThe voice panel is already open. If it is an older one, quit it from the menu bar and run ./bin/start again.")
         else:
-            subprocess.run(["open", str(ROOT / "bin/VoicePanel.app")], check=False)
+            subprocess.run(["open", "-n", "--env", f"BRIDGE_PORT={BRIDGE_PORT}", "--env", f"HUD_PORT={PANEL_PORT}",
+                            str(ROOT / "bin/VoicePanel.app")], check=False)
         print("\nReady. Press Option+Space and say \"open Calculator\". Escape stops it.\n"
               "Allow the microphone when macOS asks. The first start downloads the voices and the listening model, about 1 GB;\n"
               "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n")

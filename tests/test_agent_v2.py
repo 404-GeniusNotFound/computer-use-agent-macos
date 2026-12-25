@@ -527,6 +527,13 @@ class TestWithStandInCli(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "agent file"):
             agent.run("hello")
 
+    def test_a_default_settings_folder_is_not_the_wrong_agent(self):
+        line = ('launchsteps.go:158] Failed to resolve GeminiDir ".gemini": .gemini must be an absolute path: '
+                "path is not absolute, falling back to default")
+        agent, *_ = self.start({"log": line, "turns": [self.SEND]}, CHAT, TYPED, SENT, answer="yes")
+        agent.run("hello")
+        self.assertIn("press Send", agent.tools.done)
+
     def test_signed_out(self):
         agent, *_ = self.start({"signed_out": True, "turns": []})
         with self.assertRaisesRegex(RuntimeError, "agy login"):
