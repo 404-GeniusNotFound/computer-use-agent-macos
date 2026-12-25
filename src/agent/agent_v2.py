@@ -17,6 +17,7 @@ You can talk to it while it works, and a follow-up remembers what came before.
     python3 src/agent/agent_v2.py --check                                only test the connection
 """
 import ctypes
+import errno
 import ipaddress
 import json
 import os
@@ -311,6 +312,19 @@ def permission_page():
         version = ()
     name = "System & App Protection Override" if version >= (27, 3) else "Device Control and Data Access" if version >= (27,) else "Accessibility"
     return f"System Settings, Privacy & Security, {name}"
+
+
+DISK_FULL = "Your Mac's disk is full, so I can't work. Free some space, or save your work and restart the Mac. Then ask me again."
+
+
+def disk_is_full(error):
+    """Chrome and Antigravity fail in many ways on a full disk, so the free space counts too."""
+    if getattr(error, "errno", None) == errno.ENOSPC or "No space left on device" in str(error):
+        return True
+    try:
+        return shutil.disk_usage(Path.home()).free < 100_000_000
+    except OSError:
+        return False
 
 
 class NotAllowed(ToolError):
@@ -946,7 +960,7 @@ The tools of the "{SERVER}" server:
             agent = Path(folder, ".agents/agents", AGENT, "agent.md")
             agent.parent.mkdir(parents=True)
             agent.write_text(self.agent_file(os.path.join(folder, "s")))
-            if os.environ.get("MAC_AGENT_QUICK_END") == "1":
+            if os.environ.get("MAC_AGENT_QUICK_END") != "0":
                 Path(folder, ".agents/hooks.json").write_text(self.hooks(folder))
             self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.server.bind(os.path.join(folder, "s"))
@@ -1269,7 +1283,8 @@ class AgentV2(v1.VoiceAgent):
             message, broke = "Okay, I stopped.", True
         except Exception as error:
             broke = True
-            message = "Okay, I stopped." if self.stopping.is_set() else str(error) if isinstance(error, Unavailable) else f"Something went wrong. {error}"
+            message = ("Okay, I stopped." if self.stopping.is_set() else str(error) if isinstance(error, Unavailable)
+                       else DISK_FULL if disk_is_full(error) else f"Something went wrong. {error}")
         if broke:
             self.forget()  # nobody knows how far it got. What was said is kept in `earlier`
         self.log(f"[agent] {'done' if ok else 'not done'}: {message}")

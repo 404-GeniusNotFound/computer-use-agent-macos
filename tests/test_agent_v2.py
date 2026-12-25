@@ -897,11 +897,19 @@ class TestWithStandInCli(unittest.TestCase):
         self.assertIsNotNone(process.poll())
         self.assertFalse(os.path.exists(folder))
 
-    def test_the_hook_ends_the_turn_only_after_the_task(self):
-        with patch.dict(os.environ, {"MAC_AGENT_QUICK_END": "1"}):
-            agent, _, _ = self.start({"turns": [[{"tool": "finish", "with": {"say": "Hello."}}]]})
-            agent.start("hello")
+    def test_a_full_disk_is_said_in_plain_words(self):
+        agent, said, _ = self.start({"turns": []})
+        with patch.object(agent, "run", side_effect=OSError(28, "No space left on device")):
+            agent.start("open slides.new")
             agent.thread.join(10)
+        self.assertEqual(said, [v2.DISK_FULL])
+        with patch.object(v2.shutil, "disk_usage", return_value=SimpleNamespace(free=5_000_000_000)):
+            self.assertFalse(v2.disk_is_full(RuntimeError("Something else")))
+
+    def test_the_hook_ends_the_turn_only_after_the_task(self):
+        agent, _, _ = self.start({"turns": [[{"tool": "finish", "with": {"say": "Hello."}}]]})
+        agent.start("hello")
+        agent.thread.join(10)
         folder = agent.brain.folder.name
         hook = json.loads(Path(folder, ".agents/hooks.json").read_text())["end-with-the-task"]["PreInvocation"][0]["command"]
 
