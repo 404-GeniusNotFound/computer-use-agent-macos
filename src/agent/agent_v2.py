@@ -312,9 +312,9 @@ class Tools(v1.Tools):
             return self.in_chrome(self.chrome.press, mark)
         self.call("native_app_actuate", action="press", app_name=self.app, mark_id=mark["id"], stay_behind=not self.in_front)
 
-    def new_document(self, from_menu=False):
-        """The app's own Command+N, which also works behind other windows and in every language."""
-        self.call("native_app_actuate", action="new_document", app_name=self.app, from_menu=from_menu)
+    def new_document(self):
+        """The app's own Command+N, chosen from its menu, so that it works behind other windows and in every language."""
+        self.call("native_app_actuate", action="new_document", app_name=self.app)
 
     def type(self, mark, text):
         return self.in_chrome(self.chrome.type, mark, text) if self.surface == "web" else super().type(mark, text)
@@ -622,9 +622,6 @@ class Task:
         leaves = step["action"] == "enter" or step["direction"] == "back" or step["target"] and step["target"]["role"] in ("a", "link")
         after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves or step["action"] == "new_document" else None, quick=more,
                                           opening=step["app"] if step["action"] == "open_app" and self.agent.tools.surface == "app" else None)
-        if step["action"] == "new_document" and state(after) == before:
-            self.agent.tools.new_document(from_menu=True)  # some apps don't listen to keys while they are behind another
-            after = self.agent.look_settled(before, patience=2)
         if state(after) != before:
             self.failures = 0
             self.note(step)

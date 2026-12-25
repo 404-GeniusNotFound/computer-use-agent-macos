@@ -955,7 +955,6 @@ TOOL_DEFINITIONS = [
                 "query": { "type": "string", "description": "Element query filter" },
                 "x": { "type": "number", "description": "Target X screen coordinate for process click" },
                 "y": { "type": "number", "description": "Target Y screen coordinate for process click" },
-                "from_menu": { "type": "boolean", "default": False, "description": "For new_document: choose it from the menu instead of sending Command+N" },
                 "stay_behind": { "type": "boolean", "default": False, "description": "Press without bringing the app to the front" },
                 "attribute": { "type": "string", "description": "AX attribute name for set_value" },
                 "value": { "type": "string", "description": "Value to set for set_value" },
@@ -2103,7 +2102,7 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 client = get_daemon_client()
                 if action == "new_document":
-                    res = client.send_request({"action": action, "app_name": app_name, "pid": pid, "from_menu": bool(arguments.get("from_menu"))})
+                    res = client.send_request({"action": action, "app_name": app_name, "pid": pid})
                     return {"content": [{"type": "text", "text": f"New document: {res}" if res.get("ok") else f"❌ New document: {res.get('error')}"}],
                             "isError": not res.get("ok")}
                 res = client.actuate(

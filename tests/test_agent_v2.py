@@ -55,7 +55,7 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
     def in_app(self, *screens, request="Write Buy milk in a new TextEdit document", answer="yes"):
         agent, task, asked = begin(*screens, answer=answer)
         agent.request, agent.tools.surface, agent.tools.app = request, "app", "TextEdit"
-        agent.tools.new_document = lambda from_menu=False: agent.tools._move("new document")
+        agent.tools.new_document = lambda: agent.tools._move("new document")
         agent.tools.at = 1
         task.call("look", {})
         return agent, task, asked

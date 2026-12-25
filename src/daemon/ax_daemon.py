@@ -150,15 +150,6 @@ try:
     _cg.CGEventPostToPid.restype = None
     _cg.CGEventPostToPid.argtypes = [c_int, c_void_p]
 
-    _cg.CGEventCreateKeyboardEvent.restype = c_void_p
-    _cg.CGEventCreateKeyboardEvent.argtypes = [c_void_p, ctypes.c_uint16, c_bool]
-
-    _cg.CGEventSetFlags.restype = None
-    _cg.CGEventSetFlags.argtypes = [c_void_p, ctypes.c_uint64]
-
-    _cg.CGEventKeyboardSetUnicodeString.restype = None
-    _cg.CGEventKeyboardSetUnicodeString.argtypes = [c_void_p, c_long, c_void_p]
-
     _cg.CGEventSetIntegerValueField.restype = None
     _cg.CGEventSetIntegerValueField.argtypes = [c_void_p, c_uint32, c_int64]
 
@@ -1040,26 +1031,14 @@ class AXDaemon:
         _cf.CFRelease(app_elem)
         return {"ok": err == 0, "titles": titles}
 
-    def new_document(self, app_name: Optional[str] = None, pid: Optional[int] = None, from_menu: bool = False) -> Dict[str, Any]:
-        """Send Command+N to the app, which stays where it is. From the menu, choose the item with that shortcut instead. That is slower,
-        and the app then prepares all its menus: TextEdit hung on its Share menu for a file, on an Intel Mac with macOS 26.7."""
+    def new_document(self, app_name: Optional[str] = None, pid: Optional[int] = None) -> Dict[str, Any]:
+        """Choose the menu item whose shortcut is Command+N. The menu does not open, and the app stays where it is.
+        Sending the keys instead was tried: TextEdit did not react to them behind another app, and each try cost seconds."""
         if self.mock:
             return {"ok": True}
         target_pid = pid or self.get_pid_for_name(app_name or "")
         if not target_pid:
             return {"ok": False, "error": f"{app_name} is not open"}
-
-        if not from_menu:
-            letter = (ctypes.c_uint16 * 1)(ord("n"))
-            for down in (True, False):
-                event = _cg.CGEventCreateKeyboardEvent(None, 45, down)  # 45 is where N is on most keyboards. The letter below counts on the others
-                if not event:
-                    return {"ok": False, "error": "macOS did not make the key press"}
-                _cg.CGEventKeyboardSetUnicodeString(event, 1, letter)
-                _cg.CGEventSetFlags(event, 0x100000)  # Command
-                _cg.CGEventPostToPid(target_pid, event)
-                _cf.CFRelease(event)
-            return {"ok": True}
 
         def read(elem, name):
             """An attribute, owned by the caller, or None."""
@@ -1281,7 +1260,7 @@ class AXDaemon:
             return self.window_titles(app_name=req.get("app_name"))
 
         elif action == "new_document":
-            return self.new_document(app_name=req.get("app_name"), pid=req.get("pid"), from_menu=bool(req.get("from_menu")))
+            return self.new_document(app_name=req.get("app_name"), pid=req.get("pid"))
 
         elif action == "click_pid":
             target_pid = req.get("pid")
