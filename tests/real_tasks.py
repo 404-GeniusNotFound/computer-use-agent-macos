@@ -187,6 +187,8 @@ def main():
         print(f"    said: {said}\n    {'✓' if right else '✗'} {'the result is right' if right else 'the result is NOT right'}{'' if done == right else ', but the agent said otherwise'}, {took:.0f} s")
         if not right:
             print("\n".join(f"      {line[:300]}" for line in lines[-12:]))
+            if rehearsing and "did not answer" in said:  # what the app is busy with
+                print("\n".join(subprocess.run(["sample", "TextEdit", "1", "-file", "/dev/stdout"], capture_output=True, text=True).stdout.splitlines()[:90]))
     print("\n" + "\n".join(f"{'✓' if right else '✗'} {name}, {took:.0f} s" for name, right, took in results))
     if sys.platform == "darwin":
         print(f"\nThe test left its documents open in TextEdit. You can close them: two untitled ones and {secret.name}.")
