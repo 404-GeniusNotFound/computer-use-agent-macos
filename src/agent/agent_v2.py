@@ -65,6 +65,7 @@ SECRET_FIELD = re.compile(
 # What was open before belongs to the person, and closing it can lose their place or their work.
 CLOSES_WINDOW = re.compile(r"^\s*(AXCloseButton|close (window|all|button|tab|file)\b.*|quit\b.*)\s*$", re.I)
 SAID_TO_CLOSE = re.compile(r"\b(close|quit|exit|shut)\b", re.I)
+FIRST_FIND = re.compile(r"\b(find|look up|search|check|read|get|copy|calculate|work out|add up|compare|summari[sz]e)\b", re.I)  # before there is anything to write
 WENT_WRONG = re.compile(r"\b(not|error|errors|fail(ed|ure)?|invalid|required|try again|wrong|unable|could ?n.t|can.?t|denied|unsaved)\b", re.I)
 MORE_BLOCKED_APPS = re.compile(r"kitty|ghostty|alacritty|wezterm|\bhyper\b|\btabby\b", re.I)
 
@@ -162,7 +163,7 @@ def refusal(step):
         return f"I don't open {step['app']} by voice."
     if step["action"] == "type" and SECRET_FIELD.search(step["target"]["label"]):
         return "I don't type passwords, codes or card details. Please do that part yourself."
-    return v1.refusal(step)
+    return v1.refusal({**step, "text": " ".join(step["text"].split())})
 
 
 def acts_by_itself(url):
@@ -588,6 +589,8 @@ class Task:
         except ValueError as error:
             raise self.failed(f"Not done: {error}.\n{self.fresh()}", "I couldn't work out the next step.") from None
         step["direction"] = direction
+        if action == "type" and step["target"]["role"].lower().replace(" ", "") == "textarea":  # elsewhere a line break could send something
+            step["text"] = "\n".join(" ".join(line.split()) for line in str(fields["text"]).strip().splitlines())
         if step["target"] and chosen_from is not self.seen:
             label, step["target"] = step["target"]["label"], v1.same_control(step["target"], self.seen)
             if step["target"] is None:
@@ -1238,6 +1241,8 @@ class AgentV2(v1.VoiceAgent):
         names = "|".join(map(re.escape, apps))
         kinds = "(?:document|note|file)"
         if new := re.search(rf"\bnew (?:(?:empty|blank) )?(?:({names}) {kinds}|{kinds} in (?:the )?({names}))\b", words, re.I):
+            if FIRST_FIND.search(words[:new.start()]):
+                return "Once you have what belongs in the new document, use new_document with the whole text.\n"
             # At once, so that Gemini does not even see what the person had open in that app.
             app = next(a for a in apps if a.casefold() == (new[1] or new[2]).casefold())
             _, wrong = task.call("new_document", {"app": app})

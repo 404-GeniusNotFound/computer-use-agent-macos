@@ -80,19 +80,25 @@ READ = r"""
   const all = document.body ? document.body.innerText : '';
   let text = all;
   if (all.length > 3000) {
-    const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let out = '', started = false, node;
+    const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let out = '', started = false, node, line = null, gap = '';
     while (out.length < 3000 && (node = nodes.nextNode())) {
+      if (node.nodeType === 1) { if (node.tagName === 'BR') line = null; continue; }
       const parent = node.parentElement;
-      if (!node.data.trim() || !parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
+      if (!node.data.trim()) { gap = ' '; continue; }
+      if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
       const r = parent.getBoundingClientRect();
       if (!r.width || !r.height || !started && r.bottom <= 0) continue;
       if (parent.checkVisibility && !parent.checkVisibility({visibilityProperty: true})) continue;
       started = true;
-      out += (getComputedStyle(parent).display.startsWith('inline') ? '' : '\n') + node.data.replace(/\s+/g, ' ');
+      let block = parent;  // a link in the middle of a sentence does not start a new line
+      while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
+      out += (block === line ? gap : '\n') + node.data.replace(/\s+/g, ' ');
+      line = block;
+      gap = '';
     }
     text = out.trim() + '\n(' + (node ? 'Part of a long page. Scroll for more.' : 'The end of a long page.') + ')';
-  }
+  } else if (document.scrollingElement?.scrollHeight > innerHeight + 4) text += '\n(This is all the text on the page. Scroll only to reach a control further down.)';
   return {url: location.href, title: document.title, text: [text, ...extra.filter(Boolean)].join('\n').slice(0, 6000), marks,
     busy: document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].some(e => e.getClientRects().length)};
 })()"""

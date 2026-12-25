@@ -102,12 +102,30 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
 
     def test_a_new_document_that_was_asked_for_is_ready_before_gemini_is(self):
         old, new = window("TextEdit: Plans", mark(1, "Plans", "TextArea", "Old words")), window("TextEdit: Untitled", mark(1, "", "TextArea"))
-        for request in ("Find the bill and write it in a new TextEdit document.", "Put Buy milk into a new document in TextEdit"):
+        for request in ("Write Buy milk in a new TextEdit document.", "Put Buy milk into a new document in TextEdit"):
             agent, task, _ = self.in_app(old, new, request=request)
             with patch.object(v2.v1, "installed_apps", return_value="Notes, TextEdit"):
                 self.assertIn("new, empty", agent.head_start(request, task))
             self.assertEqual(agent.tools.done, ["new document"])
             self.assertNotIn("Old words", task.screen_now)
+
+    def test_a_new_document_waits_until_there_is_something_to_write(self):
+        agent, task, _ = self.in_app(window("TextEdit: Plans", mark(1, "Plans", "TextArea", "Old words")))
+        with patch.object(v2.v1, "installed_apps", return_value="Notes, TextEdit"):
+            self.assertIn("new_document", agent.head_start("Find the bill and write it in a new document in TextEdit", task))
+        self.assertEqual(agent.tools.done, [])
+
+    def test_line_breaks_stay_only_where_they_cannot_send_anything(self):
+        for role, kept in (("TextArea", "Milk\nTwo eggs\n\nBread"), ("textbox", "Milk Two eggs Bread")):
+            agent, task, _ = self.in_app(window("Notes", mark(1, "", role)), window("Notes", mark(1, "", role, kept)))
+            text, wrong = task.call("type", {"screen": task.number, "mark": 1, "text": "Milk\nTwo  eggs\n\nBread\n"})
+            self.assertFalse(wrong, text)
+            self.assertEqual(agent.tools.done, [f"type {kept}"])
+
+    def test_a_card_number_over_several_lines_is_not_typed(self):
+        agent, task, _ = self.in_app(window("Notes", mark(1, "", "TextArea")))
+        self.assertTrue(task.call("type", {"screen": task.number, "mark": 1, "text": "4111\n1111\n1111\n1111"})[1])
+        self.assertEqual(agent.tools.done, [])
 
     def test_what_is_written_is_not_replaced_without_a_yes(self):
         page = window("TextEdit: Plans", mark(1, "Page", "TextArea", "Old words"))
