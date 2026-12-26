@@ -227,7 +227,8 @@ final class FrontKeeper {
 
     /// The agent is about to open this app.
     func expect(_ app: String) {
-        if NSWorkspace.shared.frontmostApplication?.localizedName?.caseInsensitiveCompare(app) == .orderedSame { return }  // the person is in it
+        // The person may be in it already. There can be two Chromes, theirs and the agent's, so that one counts all the same.
+        if app != "Google Chrome", NSWorkspace.shared.frontmostApplication?.localizedName?.caseInsensitiveCompare(app) == .orderedSame { return }
         (expected, expectedUntil) = (app, Date().addingTimeInterval(6))
     }
 

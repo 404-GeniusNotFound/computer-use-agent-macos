@@ -219,8 +219,9 @@ class Chrome:
         self.answers, self.pages, self.current, self.link = {}, {}, None, link
         threading.Thread(target=self.listen, args=(link,), daemon=True).start()
         self.send("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
-        with self.news:
-            self.news.wait_for(lambda: self.tabs(), timeout=3)
+        if any(one["type"] == "page" for one in self.send("Target.getTargets")["targetInfos"]):  # Chrome can run without a window
+            with self.news:
+                self.news.wait_for(lambda: self.tabs(), timeout=3)
         self.pick_visible()
         return True
 

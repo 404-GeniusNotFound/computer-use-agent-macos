@@ -430,10 +430,11 @@ class Tools(v1.Tools):
 
     @staticmethod
     def start_chrome_behind():
-        """The agent's own Chrome, opened behind the other windows. It has to go on drawing there, or pages would stand still."""
+        """The agent's own Chrome, opened behind the other windows. A window that Chrome opens as it starts comes to the front even with
+        open -g, so it starts without one, and open() makes it. It has to go on drawing there, or pages would stand still."""
         chrome = ["open", "-g", "-n", "-a", "Google Chrome", "--args", f"--remote-debugging-port={v1.CHROME_PORT}", f"--user-data-dir={v1.CHROME_PROFILE}",
                   "--no-first-run", "--no-default-browser-check", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
-                  "--disable-background-timer-throttling", "about:blank"]
+                  "--disable-background-timer-throttling", "--no-startup-window"]
         return subprocess.run(chrome, capture_output=True, timeout=10, check=False).returncode == 0
 
     def point(self, mark, doing="press"):
@@ -1528,6 +1529,8 @@ class AgentV2(v1.VoiceAgent):
 
     def take(self, step, target):
         opens = step.get("app") if step["action"] == "open_app" else getattr(self.tools, "app", "") if step["action"] == "new_document" else ""
+        if step["action"] == "open_url" and self.tools_in_background():
+            opens = "Google Chrome"
         self.show(text=doing(step), **({"opens": opens} if opens else {}))  # in the background, the panel gives the front back if this app takes it
         if step["action"] == "new_document":
             return self.tools.new_document()

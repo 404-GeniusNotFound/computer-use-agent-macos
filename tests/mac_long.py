@@ -60,6 +60,7 @@ def main():
             now = front()
             if not in_front or in_front[-1] != now:
                 in_front.append(now)
+                print(f"      {time.time() - began:.1f} s: {now} is in front", flush=True)
 
 
     def ask(question):
