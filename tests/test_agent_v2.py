@@ -386,6 +386,20 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
             self.assertFalse(wrong, text)
             self.assertEqual(agent.tools.done, [f"type {kept}"])
 
+    def test_keys_go_to_a_mac_app_only_where_they_are_no_shortcuts(self):
+        for app, typed in (("Grapher", True), ("Mail", False), ("Messages", False), ("Finder", False)):
+            agent, task, _ = self.in_app(window(app))
+            agent.tools.app, sent = app, []
+            agent.tools.keys = sent.append
+            items = [{"text": "x+1"}, {"key": "Enter"}]
+            text, wrong = task.call("editor", {"items": items})
+            self.assertEqual((sent, wrong), ([items] if typed else [], not typed), text)
+        self.assertIsNone(task.result)
+        agent, task, _ = self.in_app(window("Grapher"))
+        agent.tools.app, agent.tools.keys = "Grapher", sent.append
+        self.assertTrue(task.call("editor", {"items": [{"text": "4111 1111 1111 1111"}]})[1])
+        self.assertEqual(sent, [])
+
     def test_a_card_number_over_several_lines_is_not_typed(self):
         agent, task, _ = self.in_app(window("Notes", mark(1, "", "TextArea")))
         self.assertTrue(task.call("type", {"screen": task.number, "mark": 1, "text": "4111\n1111\n1111\n1111"})[1])

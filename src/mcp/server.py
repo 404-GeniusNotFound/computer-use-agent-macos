@@ -941,7 +941,7 @@ TOOL_DEFINITIONS = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["press", "click_pid", "find_and_press", "set_value", "list_actions", "new_document", "menu"],
+                    "enum": ["press", "click_pid", "find_and_press", "set_value", "list_actions", "new_document", "menu", "type_keys"],
                     "description": "Native actuation action type"
                 },
                 "mark_id": {
@@ -956,6 +956,7 @@ TOOL_DEFINITIONS = [
                 "x": { "type": "number", "description": "Target X screen coordinate for process click" },
                 "y": { "type": "number", "description": "Target Y screen coordinate for process click" },
                 "path": { "type": "array", "items": { "type": "string" }, "description": "For menu: the titles from the menu bar to the item. Empty to read the menus" },
+                "items": { "type": "array", "items": { "type": "object" }, "description": "For type_keys: one {text} or {key} each, typed where the app's cursor is" },
                 "press": { "type": "boolean", "default": True, "description": "For menu: False only reads" },
                 "stay_behind": { "type": "boolean", "default": False, "description": "Press without bringing the app to the front" },
                 "attribute": { "type": "string", "description": "AX attribute name for set_value" },
@@ -2107,6 +2108,9 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                     res = client.send_request({"action": action, "app_name": app_name, "pid": pid})
                     return {"content": [{"type": "text", "text": f"New document: {res}" if res.get("ok") else f"❌ New document: {res.get('error')}"}],
                             "isError": not res.get("ok")}
+                if action == "type_keys":
+                    res = client.send_request({"action": action, "app_name": app_name, "items": arguments.get("items")})
+                    return {"content": [{"type": "text", "text": "Typed" if res.get("ok") else f"❌ {res.get('error')}"}], "structuredContent": res, "isError": not res.get("ok")}
                 if action == "menu":
                     res = client.send_request({"action": action, "app_name": app_name, "path": arguments.get("path"), "press": arguments.get("press", True)})
                     return {"content": [{"type": "text", "text": "Menu" if res.get("ok") else f"❌ Menu: {res.get('error')}"}],
@@ -2153,6 +2157,8 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             except Exception:
                 pass
 
+        if action == "type_keys":
+            return {"content": [{"type": "text", "text": "❌ The resident daemon did not answer"}], "isError": True}
         if action == "menu":
             return {"content": [{"type": "text", "text": "❌ Menu: the resident daemon did not answer"}], "isError": True}
         if action == "new_document":

@@ -78,6 +78,7 @@ FIRST_FIND = re.compile(r"\b(find|look up|search|check|read|get|copy|calculate|w
 WENT_WRONG = re.compile(r"\b(not|error|errors|fail(ed|ure)?|invalid|required|try again|wrong|unable|could ?n.t|can.?t|denied|unsaved)\b", re.I)
 MORE_BLOCKED_APPS = re.compile(r"kitty|ghostty|alacritty|wezterm|\bhyper\b|\btabby\b", re.I)
 
+KEYS_ARE_SHORTCUTS = re.compile(r"mail|messages?|whatsapp|telegram|signal|slack|discord|teams|zoom|facetime|finder|photos|contacts|calendar|reminders|outlook|chrome|safari|firefox", re.I)  # without a field, a key there can delete, answer or send
 IN_FRONT = re.compile(r"\b(?:(?:on|at) my screen|(?:in|on) this (?:window|app|page)|(?:this|the front|the open) window|in front of me|(?:window|app) (?:is|do i have) (?:open|in front)|am i looking at)\b", re.I)
 SETTINGS = re.compile(r"(?:mac(?:os)? )?(?:system )?(?:settings|preferences)", re.I)  # may be opened and read, see settings_refusal
 PRIVATE_SETTINGS = re.compile(r"privacy|security|password|touch id|passkey|login|users|account|family|sharing|wallet|profiles|device management|lock screen|filevault|access", re.I)
@@ -173,8 +174,8 @@ TOOLS = [
          "Without texts it only reads the slide. Each box is checked after writing. then_say ends the task with that sentence if every box is right.", ["slides"],
          slides={"type": "array", "minItems": 1, "maxItems": slides.MAX_SLIDES, "items": {"type": "object", "required": ["slide"], "additionalProperties": False, "properties": {
              "slide": NUMBER, "texts": {"type": "array", "items": {"type": ["string", "null"]}}}}}, title={"type": "string", "description": "The name of the file, for a new presentation"}, then_say=TEXT),
-    tool("editor", "Work with the keyboard on a web page where the cursor already is, for what has no field to type into: Google Docs and Sheets, or the cells of a table. "
-         "Each item is one key or one text, in order. Enter works in Google's editors only; elsewhere use Tab and the arrows. "
+    tool("editor", "Work with the keyboard where the cursor already is, for what has no field to type into: Google Docs and Sheets, the cells of a table, or what a Mac app draws itself, such as a formula. "
+         "Each item is one key or one text, in order. On web pages Enter works in Google's editors only; elsewhere use Tab and the arrows. "
          "Read the answer to check what arrived.", ["items"],
          items={"type": "array", "minItems": 1, "maxItems": MAX_KEYS, "items": {"type": "object", "additionalProperties": False, "properties": {
              "key": {"type": "string", "enum": web.ALLOWED_KEYS}, "text": TEXT}}}),
@@ -552,6 +553,9 @@ class Tools(v1.Tools):
         """What is in the app's menu bar, or in one part of it. An item without more inside is chosen, unless it should only be read."""
         answer = self.call("native_app_actuate", action="menu", app_name=self.app, path=path, press=press)[0]
         return answer.get("structuredContent") or {}
+
+    def keys(self, items):
+        self.call("native_app_actuate", action="type_keys", app_name=self.app, items=items)
 
     def type(self, mark, text):
         self.point(mark, "type")
@@ -1171,8 +1175,9 @@ class Task:
     def edit(self, items):
         """Keys and text where the cursor is. Google's editors save every change and can undo it, and nothing is sent from there by a key.
         On other pages Return could send something, so it isn't pressed here."""
-        if self.agent.tools.surface != "web":
-            raise Refused(f"Only for a web page.\n{self.show(self.seen)}")
+        app = self.agent.tools.app if self.agent.tools.surface == "app" else ""
+        if not self.agent.tools.surface or app and (SETTINGS.fullmatch(app) or KEYS_ARE_SHORTCUTS.search(app)):
+            raise Refused(f"Not here. Use press, type and the menus.\n{self.show(self.seen)}")
         google = EDITOR.match(self.seen["url"])
         presentation = PRESENTATION.match(self.seen["url"])
         if presentation and not LEARNS_SLIDES:
@@ -1180,9 +1185,9 @@ class Task:
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_KEYS or not all(
                 isinstance(item, dict) and len(item) == 1 and (item.get("key") in web.ALLOWED_KEYS or isinstance(item.get("text"), str) and item["text"]) for item in items):
             raise Refused(f"Give 1 to {MAX_KEYS} items, each with one key or one text. Keys: {', '.join(web.ALLOWED_KEYS)}.")
-        if not google and any(item.get("key") in ("Enter", "Ctrl+M") or "\n" in item.get("text", "") for item in items):
+        if not google and not app and any(item.get("key") in ("Enter", "Ctrl+M") or "\n" in item.get("text", "") for item in items):
             raise Refused(f"Not done: outside Google's editors Return could send something. Leave it out, and use enter if you need it.\n{self.show(self.seen)}")
-        name = None if google else self.agent.tools.in_chrome(self.agent.tools.chrome.secret_field)
+        name = None if google or app else self.agent.tools.in_chrome(self.agent.tools.chrome.secret_field)
         if name == "":
             raise Refused(f"Not done: the cursor is in a part of the page that I can't check. Use press and type there.\n{self.show(self.seen)}")
         if name and SECRET_FIELD.search(name):
@@ -1198,6 +1203,15 @@ class Task:
         before = state(self.seen)
         self.agent.show(text="Writing: " + next((item["text"][:40] for item in items if "text" in item), "moving around"))
         self.repeatable = False
+        if app:
+            try:
+                self.agent.tools.keys(items)
+            except ToolError as error:
+                raise self.failed(f"{error}\n{self.fresh()}", "I couldn't type that where it belongs.") from None
+            self.acted += 1
+            after = self.agent.look_settled(before)
+            return (f"Typed into {app}. {'The screen changed.' if state(after) != before else 'It does not list what it draws, so nothing here shows whether it worked. Say so when you finish.'}"
+                    f"\n{self.show(after)}")
         try:
             self.agent.tools.in_chrome(self.agent.tools.chrome.keyboard, items, None if google else lambda name: bool(name) and not SECRET_FIELD.search(name))
         except ToolError as error:  # some of it may have arrived

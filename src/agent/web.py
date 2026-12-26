@@ -182,15 +182,22 @@ SET = r"""
   return true;
 })(INDEX, TEXT)"""
 
-# Text typed into a code editor gets extra spaces at the start of its lines, and closing brackets. Pasted text stays as it is. True if the editor took it.
+# Text typed into a code editor gets extra spaces at the start of its lines. Pasted text stays as it is, but some editors take only a real paste.
 PASTE = r"""
 (text => {
   let field = document.activeElement;
   while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
   const clipboardData = new DataTransfer();
   clipboardData.setData('text/plain', text);
-  return !!field && !field.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}));
+  field?.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}));
 })(TEXT)"""
+
+# Whether a drawn editor shows how the text begins, and nothing else before it.
+SHOWS = r"""
+((index, text, before) => {
+  const {area} = globalThis.__marks?.[index] || {}, tidy = s => s.replace(/\s+/g, ''), now = tidy(area?.isConnected ? area.innerText : '');
+  return now === tidy(text) || now.startsWith(tidy(text).slice(0, 40)) && !now.startsWith(tidy(before));
+})(INDEX, TEXT, BEFORE)"""
 
 # Scrolls the part of the page that can scroll, which in a chat or a mailbox is not the page itself.
 MOVE = r"""
@@ -559,17 +566,36 @@ class Chrome:
         if not special:
             self.press(mark)
         if mark.get("kind") == "drawn":  # its own field holds only a part of the text, so all of it is chosen with the keys
-            for kind in ("rawKeyDown", "keyUp"):
-                self.send("Input.dispatchKeyEvent", page.session, stop_at_dialog=True, type=kind, key="a", code="KeyA", windowsVirtualKeyCode=65,
-                          modifiers=4 if sys.platform == "darwin" else 2, **({"commands": ["selectAll"]} if kind == "rawKeyDown" else {}))
-            if not self.run(PASTE.replace("TEXT", json.dumps(text)), page):
-                self.send("Input.insertText", page.session, stop_at_dialog=True, text=text)
+            self.choose_all(page)
+            self.run(PASTE.replace("TEXT", json.dumps(text)), page)
+            shows = SHOWS.replace("BEFORE", json.dumps(mark["value"] or "\0")).replace("INDEX", str(mark["index"])).replace("TEXT", json.dumps(text))
+            until = time.time() + 0.4
+            while not (there := self.run(shows, page)) and time.time() < until:
+                time.sleep(0.05)
+            if there:
+                return
+            self.choose_all(page)
+            for number, line in enumerate(text.split("\n")):
+                if number:
+                    self.send("Input.insertText", page.session, stop_at_dialog=True, text="\n")
+                    self.keyboard([{"key": "Shift+Home"}])  # over the spaces that the editor put there by itself
+                if line:
+                    self.send("Input.insertText", page.session, stop_at_dialog=True, text=line)
+            mac = sys.platform == "darwin"  # what is left behind the cursor are brackets that the editor closed by itself
+            for key, number, held in (("ArrowDown" if mac else "End", 40 if mac else 35, 12 if mac else 10), ("Delete", 46, 0)):
+                for kind in ("rawKeyDown", "keyUp"):
+                    self.send("Input.dispatchKeyEvent", page.session, stop_at_dialog=True, type=kind, key=key, code=key, windowsVirtualKeyCode=number, modifiers=held)
             return
         done = self.run(SET.replace("INDEX", str(mark["index"])).replace("TEXT", json.dumps(text)), page)
         if isinstance(done, str):
             raise ChromeError(done)
         if not done:
             self.send("Input.insertText", page.session, stop_at_dialog=True, text=text)
+
+    def choose_all(self, page):
+        for kind in ("rawKeyDown", "keyUp"):
+            self.send("Input.dispatchKeyEvent", page.session, stop_at_dialog=True, type=kind, key="a", code="KeyA", windowsVirtualKeyCode=65,
+                      modifiers=4 if sys.platform == "darwin" else 2, **({"commands": ["selectAll"]} if kind == "rawKeyDown" else {}))
 
     def secret_field(self):
         """The name of the field that the cursor is in, 'password' for all that is secret, '' in a frame that can't be seen into, and None if it is in none."""

@@ -266,6 +266,11 @@ if _HAS_NATIVE:
 
 
 
+KEY_CODES = {"Enter": 36, "Tab": 48, "Escape": 53, "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126}
+WRITTEN_IN = {'AXTextField', 'AXTextArea', 'AXComboBox'}
+DRAWN_IN = {'AXSplitGroup', 'AXGroup', 'AXLayoutArea', 'AXUnknown', 'AXScrollArea'}  # an app that draws its own text names only what is around it
+
+
 def program_of(pid: int) -> str:
     """The path of the program that runs under this number, or ''."""
     if not pid or sys.platform != "darwin":
@@ -1310,6 +1315,63 @@ class AXDaemon:
         time.sleep(0.05)
         _ax.AXUIElementSetAttributeValue(fields[(place + 1) % len(fields)]["ref"], _INTERNED_CFSTRS['AXFocused'], _kCFBooleanTrue)
 
+    def type_where_cursor_is(self, app_name: str, items: List[Dict[str, str]]) -> Dict[str, Any]:
+        """Keys for one app alone, for a place that it draws itself and doesn't list, such as a formula in Grapher. The app stays behind.
+        In a list or on a button a key is a shortcut, so nothing is sent while the cursor is there, nor into a password field."""
+        if self.mock:
+            return {"ok": True, "place": "MockField"}
+        pid = self.get_pid_for_name(app_name or "")
+        if not pid:
+            return {"ok": False, "error": f"{app_name} is not open"}
+        app, place = _ax.AXUIElementCreateApplication(pid), ""
+
+        def where():
+            focused = self._read(app, 'AXFocusedUIElement')
+            if not focused:
+                return ""
+            try:
+                names = []
+                for name in ('AXRole', 'AXSubrole'):
+                    value = self._read(focused, name)
+                    names.append(_cf_to_str(value) if value else "")
+                    if value:
+                        _cf.CFRelease(value)
+                return "secret" if "Secure" in names[1] else names[0]
+            finally:
+                _cf.CFRelease(focused)
+
+        def send(code, units=None):
+            for down in (True, False):
+                event = _cg.CGEventCreateKeyboardEvent(None, code, down)
+                _cg.CGEventSetFlags(event, 0)  # the person may be holding Command in another app right now
+                if units:
+                    _cg.CGEventKeyboardSetUnicodeString(event, len(units) // 2, units)
+                _cg.CGEventPostToPid(pid, event)
+                _cf.CFRelease(event)
+            time.sleep(0.02)
+
+        try:
+            _ax.AXUIElementSetMessagingTimeout(app, ctypes.c_float(1.0))
+            for item in items:
+                place = where()
+                if place not in WRITTEN_IN | DRAWN_IN:
+                    return {"ok": False, "place": place, "error": f"The cursor of {app_name} is in no place to write in ({place.removeprefix('AX') or 'nowhere'}). Nothing more was typed."}
+                if item.get("key") == "Enter" and place in WRITTEN_IN:
+                    return {"ok": False, "place": place, "error": "Return could send something from this field. It was not pressed."}
+                if "text" in item:
+                    if not can_be_typed(item["text"]):
+                        return {"ok": False, "place": place, "error": "One text may have up to 80 plain characters, without line breaks."}
+                    for letter in item["text"]:
+                        send(0, letter.encode('utf-16-le'))
+                elif item.get("key") in KEY_CODES:
+                    send(KEY_CODES[item["key"]])
+                else:
+                    return {"ok": False, "place": place, "error": f"There is no key called {item.get('key')} here."}
+                time.sleep(0.05)
+            return {"ok": True, "place": place}
+        finally:
+            _cf.CFRelease(app)
+
     @staticmethod
     def _read(elem, name: str):
         """An attribute, owned by the caller, or None."""
@@ -1498,6 +1560,9 @@ class AXDaemon:
 
         elif action == "windows":
             return self.window_titles(app_name=req.get("app_name"))
+
+        elif action == "type_keys":
+            return self.type_where_cursor_is(app_name=req.get("app_name"), items=req.get("items") or [])
 
         elif action == "new_document":
             return self.new_document(app_name=req.get("app_name"), pid=req.get("pid"))
