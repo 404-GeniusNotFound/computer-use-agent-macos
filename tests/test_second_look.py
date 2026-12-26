@@ -137,6 +137,11 @@ def test_an_app_that_hangs_is_left_alone_for_a_while(monkeypatch):
     clock[0] += 61
     windows.read("Preview")
     assert asked[-1] == "Preview" and len(asked) == 3
+    took = [4, 0.1, 4, 4]  # once slow is not stuck, or the very app that is being written in would be left out for a minute
+    monkeypatch.setattr(windows.client, "inspect_som", lambda **_: clock.__setitem__(0, clock[0] + took.pop(0)) or {"marks": []})
+    for _ in range(5):
+        windows.read(MAIL)
+    assert not took and MAIL in windows.stuck
 
 
 def test_the_menu_starts_changes_and_stops_it(monkeypatch):

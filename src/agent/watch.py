@@ -48,6 +48,7 @@ class Windows:
 
     def __init__(self, allowed):
         from daemon.client import DEFAULT_SOCKET_PATH, AXDaemonClient
+        self.slow = set()  # apps whose latest answer took long. The first one often does, while the app builds what can be read
         self.stuck = {}  # apps that did not answer, and until when they are left alone
         self.allowed = [app for app in allowed if not v1.BLOCKED_APPS.search(app)]
         self.client = AXDaemonClient(socket_path=os.path.join(os.path.dirname(os.path.expanduser(DEFAULT_SOCKET_PATH)), "second-look.sock"))
@@ -65,8 +66,10 @@ class Windows:
             return []
         began = time.time()
         seen = self.client.inspect_som(app_name=app, max_depth=40, max_elements=900)
-        if time.time() - began > 3:  # one app that hangs must not hold up the warning about another
+        took = time.time() - began
+        if took > 8 or took > 3 and app in self.slow:  # one app that hangs must not hold up the warning about another
             self.stuck[app] = time.time() + 60
+        (self.slow.add if took > 3 else self.slow.discard)(app)
         found = []
         for mark in seen.get("marks") or []:
             if "Secure" in mark.get("subrole", "") + mark["role"]:
