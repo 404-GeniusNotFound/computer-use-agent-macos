@@ -42,6 +42,7 @@ import voice_agent as v1  # noqa: E402
 import learned  # noqa: E402
 import private  # noqa: E402
 import saved  # noqa: E402
+import shown  # noqa: E402
 import slides  # noqa: E402
 import web  # noqa: E402
 from voice_agent import Stopped, ToolError  # noqa: E402
@@ -130,7 +131,8 @@ OWN_CHROME = re.compile(r"https://(?:docs\.google\.com/(?:presentation|document|
 PRESENTATION = re.compile(r"https://docs\.google\.com/presentation/")
 CHANGE = re.compile(r"\b(change|replace|rewrite|reword|rename|edit|update|correct|fix|shorten|shorter|longer|translate|instead|make the|overwrite|improve)\b", re.I)
 MAX_KEYS = 60
-TEACH_ME = "How would you do it? Tell me, and I'll remember. Or say: figure it out."
+TEACH_ME = "How would you do it? Tell me, or say \"watch me\" and show me, and I'll remember. Or say: figure it out."
+WATCH_SECONDS = 300
 TEACH_SECONDS = 1800  # so long an answer to that question is taken as teaching
 MAX_GENERAL = 6
 IDLE_SECONDS = float(os.environ.get("MAC_AGENT_LEARN_AFTER", "8"))  # it thinks about a task only when nobody needs it
@@ -1583,6 +1585,8 @@ class AgentV2(v1.VoiceAgent):
             about = "" if learned.FORGET_ALL.fullmatch(words) else found[1] or ""
             gone = learned.forget((self.place_named(about) or about) if about else "")
             return True, f"I forgot {gone} {'thing' if gone == 1 else 'things'}." if gone else "I hadn't learned anything about that."
+        if found := shown.START.fullmatch(words):
+            return self.watch(found[1] or (self.lesson[1] if self.lesson else ""))
         if found := learned.TEACH.fullmatch(request.strip()):
             text = private.mask(" ".join(found[2].split()))
             if private.HIDDEN in text:
@@ -1591,6 +1595,32 @@ class AgentV2(v1.VoiceAgent):
             learned.add(place, text[:600], taught=True)
             return True, f"Got it. I'll remember that for {place or 'every task'}."
         return None
+
+    def watch(self, about, eyes=None):
+        """The person shows how something is done. What they say meanwhile belongs to it."""
+        if not eyes and not shown.available():
+            return False, "I can only watch on a Mac."
+        if not eyes and may_control() is False:
+            return False, f"macOS doesn't let me see your apps yet. Allow Mac Agent in {permission_page()}, then say it again."
+        seen = shown.Watch(eyes or shown.Mac(), lambda app: bool(v1.BLOCKED_APPS.search(app) or MORE_BLOCKED_APPS.search(app)))
+        said, until = [], time.time() + WATCH_SECONDS
+        self.show(text="Learning. Show me now, and say done when you're finished")
+        while time.time() < until:
+            self.check_stop()
+            seen.look()
+            if not self.notes.empty():
+                text = self.notes.get()
+                if shown.DONE.fullmatch(text.strip()):
+                    break
+                said.append(" ".join(text.split()))
+            time.sleep(0.02)
+        seen.left()
+        if not seen.steps:
+            return False, "I didn't see any step that I could learn. Buttons and text fields in most apps work, drawings don't."
+        about = about.strip() or "do this"
+        remarks = f" They also said: {'; '.join(said)[:200]}." if said else ""
+        learned.add(seen.places[0], private.mask(f"To {about[:120]}, the person showed these steps: {seen.in_words()}.{remarks} The texts were examples."), taught=True)
+        return True, f"I learned it for {seen.places[0]}: {seen.in_words()}. If that's wrong, say \"forget what I taught you about {seen.places[0]}\" and show me again."
 
     @staticmethod
     def place_named(text):

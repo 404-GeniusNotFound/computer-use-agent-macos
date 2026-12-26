@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_v2 as v2  # noqa: E402
 import learned  # noqa: E402
 import saved  # noqa: E402
+import shown  # noqa: E402
 from test_saved import CHAT, LIST, OPEN, SENT, Gemini, agent_with, typed  # noqa: E402
 from test_voice_agent import mark, screen  # noqa: E402
 
@@ -176,3 +177,76 @@ def test_a_lesson_from_a_task_that_went_wrong_is_used_the_next_time():
     agent.brain.calls = [("finish", {"say": "Hello."})]
     agent.run("Now also put eggs on it")
     assert NOTE in agent.brain.sent[-1], agent.brain.sent[-1]
+
+
+class Eyes:
+    """A stand-in for macOS: the person clicks and writes as the script says."""
+
+    def __init__(self, *acts):
+        self.acts, self.at, self.focus, self.down, self.given_back = list(acts), None, None, False, 0
+
+    def mouse(self):
+        self.down = not self.down
+        if self.down and self.acts:
+            self.at, _ = self.acts.pop(0)
+            self.focus = {**self.at, "element": id(self.at), "value": ""} if self.at["role"] == "TextField" else None
+        elif not self.acts and self.down:
+            self.down = False
+        return self.down, 1, 1
+
+    def under(self, x, y):
+        return self.at
+
+    def field(self):
+        return dict(self.focus) if self.focus and not self.at["secret"] else None
+
+    def value(self, field):
+        return self.text_of[field["element"]]
+
+    def same(self, one, other):
+        return one["element"] == other["element"]
+
+    def let_go(self, field):
+        self.given_back += 1
+
+
+def control(app, role, label, secret=False):
+    return {"app": app, "role": role, "label": label, "secret": secret}
+
+
+def test_it_learns_from_what_the_person_shows(monkeypatch):
+    monkeypatch.setattr(shown.time, "time", iter(range(10_000)).__next__)
+    title = control("Notes", "TextField", "Title")
+    eyes = Eyes((control("Notes", "Button", "New Note"), ""), (title, "Shopping"), (control("Terminal", "Button", "Secret"), ""), (control("Mac Agent", "Button", "Send"), ""))
+    eyes.text_of = {id(title): "Shopping"}
+    watch = shown.Watch(eyes, lambda app: app == "Terminal")
+    for _ in range(20):
+        watch.look()
+    watch.left()
+    assert watch.in_words() == '1. in Notes, press Button "New Note"; 2. write in Title, for example "Shopping"'
+    assert watch.places == ["Notes"]
+
+
+def test_a_password_field_is_not_looked_at(monkeypatch):
+    monkeypatch.setattr(shown.time, "time", iter(range(10_000)).__next__)
+    watch = shown.Watch(Eyes((control("Mail", "TextField", "Password", secret=True), "hunter2")), lambda app: False)
+    for _ in range(6):
+        watch.look()
+    watch.left()
+    assert not watch.steps
+
+
+@pytest.mark.parametrize("said, about", [("watch me", None), ("Let me show you how to export a note", "export a note"), ("I'll show you", None), ("watch me: rename a file", "rename a file")])
+def test_how_showing_starts(said, about):
+    assert shown.START.fullmatch(saved.tidy(said))[1] == about
+
+
+def test_showing_ends_with_done_and_becomes_a_note():
+    agent = agent_with(Gemini())
+    for text in ("this is for work", "Okay, done."):
+        agent.notes.put(text)
+    worked, told = agent.watch("start a note", Eyes((control("Notes", "Button", "New Note"), "")))
+    assert worked, told
+    note, = learned.notes_for("Notes")
+    assert note["taught"] and "To start a note, the person showed these steps: 1. in Notes, press Button \"New Note\"." in note["text"] and "this is for work" in note["text"]
+    assert not shown.DONE.fullmatch("done with the first part")
