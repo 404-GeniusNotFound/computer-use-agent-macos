@@ -352,3 +352,27 @@ class TestMCPServerNativeTools(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_only_plain_short_text_is_typed_as_keys():
+    from src.daemon import ax_daemon
+    assert ax_daemon.can_be_typed("EB Garamond é")
+    for text in ("", "a\n", "a\r", "a\tb", "\x1b", "\x7f", "\uf700", "x" * 81):
+        assert not ax_daemon.can_be_typed(text)
+
+
+def test_no_key_is_sent_when_the_focus_is_not_in_the_search_field(monkeypatch):
+    from unittest.mock import MagicMock
+    from src.daemon import ax_daemon
+    graphics, daemon, steps = MagicMock(), ax_daemon.AXDaemon(mock=True), []
+    for name in ("_ax", "_cf"):
+        monkeypatch.setattr(ax_daemon, name, MagicMock(), raising=False)
+    monkeypatch.setattr(ax_daemon, "_cg", graphics, raising=False)
+    monkeypatch.setattr(ax_daemon, "_INTERNED_CFSTRS", {"AXFocused": 1, "AXValue": 2})
+    monkeypatch.setattr(ax_daemon, "_kCFBooleanTrue", 1, raising=False)
+    monkeypatch.setattr(ax_daemon.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(daemon, "_read", lambda elem, name: 7)
+    ax_daemon._cf.CFEqual.side_effect = lambda a, b: steps.append(1) or len(steps) <= 3  # the focus moves away after the second letter
+    assert not daemon._type_keys(5, 123, "Futura")
+    assert graphics.CGEventPostToPid.call_count == 4  # two letters, each down and up
+    assert all(call.args[1] == 0 for call in graphics.CGEventSetFlags.call_args_list)

@@ -219,6 +219,21 @@ def installed_apps():
     return apps + ", System Settings" if Path("/System/Applications/System Settings.app").exists() else apps
 
 
+def without_name(seen):
+    """System Settings without the name of the person, which stands in its sidebar and in its list of recent pages."""
+    try:
+        import pwd
+        name = pwd.getpwuid(os.getuid()).pw_gecos.partition(",")[0]
+    except (ImportError, KeyError):
+        return seen
+    words = [re.escape(word) for word in name.split() if len(word) > 2]
+    if not words:
+        return seen
+    pattern = re.compile(rf"(?<!\w)(?:{'|'.join(words)})(?!\w)(?:\s+(?:{'|'.join(words)})(?!\w))*", re.I)
+    return {**seen, "title": pattern.sub("[name]", seen["title"]), "text": pattern.sub("[name]", seen["text"]),
+            "marks": [{**m, "label": pattern.sub("[name]", m["label"]), "value": pattern.sub("[name]", m["value"])} for m in seen["marks"]]}
+
+
 def settings_refusal(step, seen):
     """System Settings can be read. Its privacy and account pages are where someone would give this agent more power, so it changes nothing there."""
     if not seen["title"].startswith("System Settings") or step["action"] not in ("press", "type"):
@@ -571,7 +586,7 @@ class Tools(v1.Tools):
             raise NotAllowed(f"macOS doesn't let me control {self.app} yet. Allow it in {permission_page()}, then ask me again. If it is already on there, remove it from the list and add it again.")
         if problem:
             raise problem
-        return private.screen(seen)
+        return private.screen(without_name(seen) if self.surface == "app" and SETTINGS.fullmatch(self.app or "") else seen)
 
     def look_at_page(self):
         seen = self.in_chrome(self.chrome.look)

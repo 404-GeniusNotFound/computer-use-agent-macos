@@ -150,6 +150,14 @@ try:
 
     _cg.CGEventPostToPid.restype = None
     _cg.CGEventPostToPid.argtypes = [c_int, c_void_p]
+    _cg.CGEventCreateKeyboardEvent.restype = c_void_p
+    _cg.CGEventCreateKeyboardEvent.argtypes = [c_void_p, ctypes.c_uint16, c_bool]
+    _cg.CGEventKeyboardSetUnicodeString.restype = None
+    _cg.CGEventKeyboardSetUnicodeString.argtypes = [c_void_p, ctypes.c_ulong, c_void_p]
+    _cg.CGEventSetFlags.restype = None
+    _cg.CGEventSetFlags.argtypes = [c_void_p, ctypes.c_uint64]
+    _cf.CFEqual.restype = c_bool
+    _cf.CFEqual.argtypes = [c_void_p, c_void_p]
 
     _cg.CGEventSetIntegerValueField.restype = None
     _cg.CGEventSetIntegerValueField.argtypes = [c_void_p, c_uint32, c_int64]
@@ -229,7 +237,7 @@ kAXMainAttribute = 'AXMain'
 # Pre-interned CFStrings for zero runtime allocations
 _INTERNED_NAMES = [
     'AXRole', 'AXSubrole', 'AXTitle', 'AXDescription', 'AXValue', 'AXHelp', 'AXIdentifier',
-    'AXChildren', 'AXWindows', 'AXFocusedWindow', 'AXMainWindow',
+    'AXChildren', 'AXWindows', 'AXFocusedWindow', 'AXMainWindow', 'AXWindow', 'AXFocusedUIElement',
     'AXPosition', 'AXSize', 'AXEnabled', 'AXFocused',
     'AXPress', 'AXConfirm', 'AXCancel', 'AXShowMenu', 'AXPick',
     'AXIncrement', 'AXDecrement',
@@ -256,7 +264,15 @@ if _HAS_NATIVE:
     except Exception:
         _kCFBooleanTrue = None
 
-SETTINGS_SIDEBAR = 'com.apple.settings.sidebar.collectionView'
+
+
+def can_be_typed(text: str) -> bool:
+    """Short text of plain characters. Return, Tab, Escape and the like are keys that do something, and never part of it."""
+    return 0 < len(text) <= 80 and text.isprintable()
+
+
+SETTINGS_SIDEBAR = {'com.apple.settings.sidebar.collectionView', 'com.apple.settings.applicationSearch.collectionView'}  # the pages, and what a search finds
+SETTINGS_PAGES = 'com.apple.systempreferences.general.'  # buttons under General that open a page, such as About
 FIELD_ROLES = {'AXTextField', 'AXSearchField', 'AXComboBox'}
 INTERACTIVE_ROLES = {
     'AXButton', 'AXTextField', 'AXMenuItem', 'AXPopUpButton', 'AXCell',
@@ -619,15 +635,17 @@ class AXDaemon:
                     label = title or desc or val_str or subrole
                     is_interactive = (role in INTERACTIVE_ROLES) or bool(label)
 
-                    if role == 'AXOutline' and self._identifier(elem) == SETTINGS_SIDEBAR:
+                    if role == 'AXOutline' and self._identifier(elem) in SETTINGS_SIDEBAR:
                         sidebar = True
                     if len(marks_result) >= max_elements and role not in FIELD_ROLES:
                         is_interactive = False
                     if sidebar and role == 'AXButton' and label != subrole:
                         role = 'AXRow'  # it opens a page and changes nothing, as the rows did before macOS 27
-                        if 'apple' in label.rpartition(', ')[2].casefold():
+                        if 'apple' in label.rpartition(', ')[2].casefold() and '→' not in label:
                             label = label.rpartition(', ')[2]  # without the person's name, which is in front of it
                             val_str = ''
+                    elif role == 'AXButton' and resolved_name == 'System Settings' and self._identifier(elem).startswith(SETTINGS_PAGES):
+                        role = 'AXRow'
 
                     if bw > 2.0 and bh > 2.0 and is_interactive:
                         mid = next(numbers)
@@ -1236,9 +1254,15 @@ class AXDaemon:
             attr_cf = _cf.CFStringCreateWithCString(None, attribute.encode('utf-8'), 0x08000100)
             own_attr = True
 
+        searches = attribute == 'AXValue' and mark_info.get("subrole") == 'AXSearchField' and can_be_typed(value)
+        before = self._texts_around(elem_ref) if searches else None
         val_cf = _cf.CFStringCreateWithCString(None, value.encode('utf-8'), 0x08000100)
         try:
             err = _ax.AXUIElementSetAttributeValue(elem_ref, attr_cf, val_cf)
+            if err == 0 and before:
+                time.sleep(0.5)
+                if self._texts_around(elem_ref) == before and not self._type_keys(elem_ref, mark_info["pid"], value):
+                    _ax.AXUIElementSetAttributeValue(elem_ref, attr_cf, val_cf)  # as it was without the keys
         finally:
             _cf.CFRelease(val_cf)
             if own_attr:
@@ -1254,6 +1278,74 @@ class AXDaemon:
             "elapsed_ms": round(elapsed_ms, 3),
             "error": None if err == 0 else f"AXUIElementSetAttributeValue failed ({err})"
         }
+
+    @staticmethod
+    def _read(elem, name: str):
+        """An attribute, owned by the caller, or None."""
+        found = c_void_p()
+        return found.value if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS[name], byref(found)) == 0 else None
+
+    def _texts_around(self, field) -> List[str]:
+        """The first texts of the window that a field is in, without the field, to see whether a search has begun."""
+        window, texts, until = self._read(field, 'AXWindow'), [], time.perf_counter() + 0.5
+
+        def go(elem, depth):
+            if depth > 14 or len(texts) >= 400 or time.perf_counter() > until or _cf.CFEqual(elem, field):
+                return
+            for name in ('AXTitle', 'AXDescription', 'AXValue'):
+                value = self._read(elem, name)
+                if value:
+                    text = _cf_to_str(value)
+                    _cf.CFRelease(value)
+                    if text:
+                        texts.append(text)
+            array = self._read(elem, 'AXChildren')
+            if array:
+                for n in range(_cf.CFArrayGetCount(array)):
+                    go(_cf.CFArrayGetValueAtIndex(array, n), depth + 1)
+                _cf.CFRelease(array)
+
+        if window:
+            go(window, 0)
+            _cf.CFRelease(window)
+        return texts
+
+    def _type_keys(self, field, pid: int, text: str) -> bool:
+        """Type into a search field with key events for that app alone, because some apps only search then. The app stays behind.
+        Elsewhere keys are shortcuts, so each one goes only while the app's focus is in this very field."""
+        app = _ax.AXUIElementCreateApplication(pid)
+
+        def has_focus():
+            focused = self._read(app, 'AXFocusedUIElement')
+            if not focused:
+                return False
+            same = _cf.CFEqual(focused, field)
+            _cf.CFRelease(focused)
+            return same
+
+        try:
+            _ax.AXUIElementSetMessagingTimeout(app, ctypes.c_float(1.0))
+            _ax.AXUIElementSetAttributeValue(field, _INTERNED_CFSTRS['AXFocused'], _kCFBooleanTrue)
+            time.sleep(0.3)
+            if not has_focus():
+                return False
+            empty = _cf.CFStringCreateWithCString(None, b'', 0x08000100)
+            _ax.AXUIElementSetAttributeValue(field, _INTERNED_CFSTRS['AXValue'], empty)
+            _cf.CFRelease(empty)
+            for letter in text:
+                if not has_focus():
+                    return False
+                units = letter.encode('utf-16-le')
+                for down in (True, False):
+                    event = _cg.CGEventCreateKeyboardEvent(None, 0, down)
+                    _cg.CGEventSetFlags(event, 0)  # the person may be holding Command in another app right now
+                    _cg.CGEventKeyboardSetUnicodeString(event, len(units) // 2, units)
+                    _cg.CGEventPostToPid(pid, event)
+                    _cf.CFRelease(event)
+                time.sleep(0.02)
+            return True
+        finally:
+            _cf.CFRelease(app)
 
     # -----------------------------------------------------------------------
     # Socket IPC Server Loop

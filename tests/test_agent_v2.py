@@ -771,6 +771,12 @@ class TestDisplay(unittest.TestCase):
         for figure in ("08:00", "17:30", "26.00", "7.59", "19:00"):
             self.assertNotIn(v2.plain_figure(figure), known, figure)
 
+    def test_system_settings_are_read_without_the_name_of_the_person(self):
+        import pwd
+        seen = window("System Settings: General", mark(1, "Maya Rao, Apple Account", "Row", "Maya Rao"), mark(2, "About", "Row"))
+        with patch.object(pwd, "getpwuid", return_value=SimpleNamespace(pw_gecos="Maya Rao,,,")):
+            self.assertEqual([(m["label"], m["value"]) for m in v2.without_name(seen)["marks"]], [("[name], Apple Account", "[name]"), ("About", "")])
+
     def test_nameless_rows_take_no_place_in_a_long_list(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/daemon"))
         import ax_daemon
