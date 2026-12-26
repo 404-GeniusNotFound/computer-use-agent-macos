@@ -2123,9 +2123,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         BridgeIPCClient.shared.request("/api/plan", method: "GET") { [weak self] answer in
             let left = (answer["left"] as? [[String: Any]] ?? []).compactMap { bucket -> String? in
                 guard let window = bucket["window"] as? String, let share = bucket["share"] as? Double else { return nil }
-                return "\(Int((share * 100).rounded()))% of the \(window) limit"
+                return String(format: "%.2f", share * 100) + "% of the \(window) limit"  // a question takes about 0.05%
             }
-            self?.commandPanel.show(answer: left.isEmpty ? "Google didn't say how much is left." : "Left on this account: " + left.joined(separator: ", ") + ".")
+            self?.commandPanel.show(answer: left.isEmpty ? "Google didn't say how much is left." : "Left for Gemini on this account: " + left.joined(separator: ", ") + ".")
         }
     }
 
