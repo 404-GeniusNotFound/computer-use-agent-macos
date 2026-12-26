@@ -507,6 +507,7 @@ class OwnTab(Chrome):
     def __init__(self):
         super().__init__(None)
         self.target = None  # its tab, to come back to when the connection was lost
+        self.asking = None  # the connection that waits for the person to click Allow
 
     def running(self):
         """The address, or None if it is not turned on. A PermissionError means that macOS keeps Chrome's files closed. Chrome leaves the file behind when it closes, so the port is tried too."""
@@ -522,21 +523,33 @@ class OwnTab(Chrome):
     def connect(self):
         return bool(self.link)  # a new connection makes Chrome ask the person, so only ask() makes one
 
-    def ask(self, seconds=45):
+    def ask(self, seconds=150):
         """Connect. Chrome shows its question meanwhile. False means that nobody clicked Allow."""
         address = self.running()
         if not address:
             return False
         link = MinimalWebSocketClient(address, timeout=seconds)
+        self.asking = link
         try:
             link.connect()
         except OSError:
             link.close()
             return False
+        finally:
+            self.asking = None
         link.sock.settimeout(None)
         self.answers, self.pages, self.current, self.link = {}, {}, None, link
         threading.Thread(target=self.listen, args=(link,), daemon=True).start()
         return True
+
+    def stop_asking(self):
+        """Wait no longer for the click, because the person stopped the task."""
+        link = self.asking
+        if link and link.sock:
+            try:
+                link.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # it has just ended by itself
 
     def open(self, url):
         if self.current not in self.pages:

@@ -6,9 +6,11 @@
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -24,7 +26,22 @@ def page(title):
     return f"data:text/html,<title>{title}</title><h1>{title}</h1><button>Go</button>"
 
 
+def stop_while_it_waits():
+    """Chrome says nothing until the person clicks Allow. A stop must not wait for that."""
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        tab, answers = web.OwnTab(), []
+        tab.running = lambda: f"ws://127.0.0.1:{silent.getsockname()[1]}/"
+        asking = threading.Thread(target=lambda: answers.append(tab.ask()), daemon=True)
+        asking.start()
+        silent.accept()[0].recv(4096)
+        assert asking.is_alive() and not answers, "it did not wait for the click"
+        tab.stop_asking()
+        asking.join(3)
+        assert answers == [False] and tab.asking is None, answers
+
+
 def main():
+    stop_while_it_waits()
     folder = tempfile.mkdtemp()
     chrome = subprocess.Popen([CHROME, "--headless=new", "--no-first-run", "--remote-debugging-port=0", f"--user-data-dir={folder}", page("Private")]
                               + (["--no-sandbox"] if os.name == "posix" and os.geteuid() == 0 else []), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

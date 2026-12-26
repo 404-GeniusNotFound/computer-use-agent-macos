@@ -1296,6 +1296,8 @@ class AgentV2(v1.VoiceAgent):
 
     def stop(self):
         super().stop()
+        if hasattr(self.tools, "own_tab"):
+            self.tools.own_tab.stop_asking()
         if hasattr(self.tools, "interrupt"):
             self.tools.interrupt()  # a step that is under way ends too
 
