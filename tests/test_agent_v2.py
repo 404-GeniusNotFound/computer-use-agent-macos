@@ -119,6 +119,20 @@ class TestSeeingAndShowing(unittest.TestCase):
         self.assertIn("In front: Terminal, which you may not read", text)
         self.assertIn("Behind it: Notes.", text)
 
+    def test_a_question_about_the_window_in_front_is_looked_up_before_gemini_is_asked(self):
+        for request in ("What's on my screen?", "Which window is open right now?", "Summarize this window", "Open Notes and write down what's on my screen"):
+            agent, task, _ = begin(window("Notes: Plans"))
+            agent.tools.app = "Notes"
+            agent.tools.look_around = lambda: ["Notes", "Mail"]
+            told = agent.head_start(request, task)
+            self.assertIn("In front: Notes. Open apps:", told, request)
+            self.assertNotIn("<<<SCREEN", told)  # it is sent once, after this line
+            self.assertIn("<<<SCREEN", task.screen_now)
+        for request in ("Don't look at my screen", "What is a window function?", "How big is a cinema screen?"):
+            agent, task, _ = begin(window("Notes: Plans"))
+            agent.tools.look_around = lambda: self.fail(request)
+            agent.head_start(request, task)
+
     def test_without_the_permission_a_website_task_goes_on(self):
         agent, task, _ = begin(window("Shop"))
         agent.tools.surface, agent.tools.app = "web", "Chrome"

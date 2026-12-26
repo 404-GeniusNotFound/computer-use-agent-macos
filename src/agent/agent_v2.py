@@ -72,6 +72,7 @@ FIRST_FIND = re.compile(r"\b(find|look up|search|check|read|get|copy|calculate|w
 WENT_WRONG = re.compile(r"\b(not|error|errors|fail(ed|ure)?|invalid|required|try again|wrong|unable|could ?n.t|can.?t|denied|unsaved)\b", re.I)
 MORE_BLOCKED_APPS = re.compile(r"kitty|ghostty|alacritty|wezterm|\bhyper\b|\btabby\b", re.I)
 
+IN_FRONT = re.compile(r"\b(?:(?:on|at) my screen|(?:in|on) this (?:window|app|page)|(?:this|the front|the open) window|in front of me|(?:window|app) (?:is|do i have) (?:open|in front)|am i looking at)\b", re.I)
 SETTINGS = re.compile(r"(?:mac(?:os)? )?(?:system )?(?:settings|preferences)", re.I)  # may be opened and read, see settings_refusal
 PRIVATE_SETTINGS = re.compile(r"privacy|security|password|touch id|passkey|login|users|account|family|sharing|wallet|profiles|device management|lock screen|filevault|access", re.I)
 MOVES_AROUND = {"row", "cell", "outlinerow", "statictext", "link", "tab", "radiobutton"}  # in System Settings these open a page and change nothing
@@ -1593,6 +1594,11 @@ class AgentV2(v1.VoiceAgent):
             task.failures = 0
             task.ready = "" if wrong else address[0].rstrip(".") if address else SITES[named[1].casefold()]
             return f"{task.ready} is already open.\n" if task.ready else ""
+        if IN_FRONT.search(words) and not re.match(r"(don'?t|do not|never)\b", words, re.I):
+            seen, wrong = task.call("look_around", {})
+            self.check_stop()
+            task.failures = 0
+            return "" if wrong else f"You have already looked around. {seen.partition('<<<SCREEN')[0]}"
         apps = sorted((a for a in installed_apps().split(", ") if a), key=len, reverse=True)
         if not apps or re.match(r"(how|why|don'?t|do not|never)\b", words, re.I):
             return ""
