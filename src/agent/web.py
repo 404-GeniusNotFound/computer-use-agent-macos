@@ -80,6 +80,10 @@ READ = r"""
     }
     return null;
   };
+  // Drawing sites often build their tools and colours from plain boxes, which only say in a title what they are.
+  const paints = [...document.querySelectorAll('canvas')].some(c => c.clientWidth > 200 && c.clientHeight > 150);
+  const SMALL = '[title],[aria-label],[data-color],[data-tooltip]';
+  const small = (el, r) => paints && el.matches(SMALL) && r.width >= 8 && r.height >= 8 && r.width <= 72 && r.height <= 72 && !el.closest(PICK) && !el.querySelector(PICK) && !el.querySelector(SMALL);
   const walk = (root, dx, dy, view) => {
     for (const el of root.querySelectorAll('*')) {
       if (marks.length >= LIMIT) return;
@@ -101,14 +105,15 @@ READ = r"""
         continue;
       }
       const listed = el.matches(PICK), style = view.getComputedStyle(el);
-      if (!listed && !(style.cursor === 'pointer' && el.innerText && el.innerText.length < 120 && view.getComputedStyle(el.parentElement || el).cursor !== 'pointer' &&
+      const tool = !listed && small(el, r);
+      if (!listed && !tool && !(style.cursor === 'pointer' && el.innerText && el.innerText.length < 120 && view.getComputedStyle(el.parentElement || el).cursor !== 'pointer' &&
           !el.closest(PICK) && !el.querySelector(PICK) && !(el.tagName === 'LABEL' && el.control))) continue;
       if (style.visibility === 'hidden' || style.opacity === '0' && el.type !== 'checkbox' && el.type !== 'radio' || el.disabled || el.ariaDisabled === 'true') continue;
       if (el.type === 'password' || el.type === 'hidden' || el.type === 'file' || /cc-|one-time-code/.test(el.autocomplete || '')) continue;
       const box = el.getClientRects()[0] || r, x = box.left + box.width / 2, y = box.top + box.height / 2;
       const top = (el.getRootNode().elementFromPoint ? el.getRootNode() : view.document).elementFromPoint(x, y);
       if (top && !holds(el, top) && !holds(top, el) && !(el.labels?.[0] && holds(el.labels[0], top))) continue;
-      const label = labelOf(el), value = valueOf(el);
+      const label = labelOf(el) || (tool ? tidy(el.dataset.tooltip || 'colour ' + el.dataset.color) : ''), value = tool && /\b(selected|active|checked)\b/.test(el.className) ? 'selected' : valueOf(el);
       marks.push({role: listed ? el.getAttribute('role') || el.tagName.toLowerCase() : 'button', label, value: value === label && !el.isContentEditable ? '' : value,
                   kind: el.type || '', index: globalThis.__marks.length});
       globalThis.__marks.push({el, dx, dy});

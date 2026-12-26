@@ -13,6 +13,8 @@ import AVFoundation
 // MARK: - Control Center Frosted Capsule Card View
 
 final class ControlCenterCardView: NSView {
+    override var isFlipped: Bool { true }  // the places below count from the top
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setupCard()
@@ -317,7 +319,7 @@ final class SettingsViewController: NSViewController {
         vadCard.addSubview(vadIcon)
 
         vadHeaderLabel = makeLabel(text: "Wait Before Sending", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
-        vadHeaderLabel.frame = NSRect(x: 54, y: 20, width: 170, height: 18)
+        vadHeaderLabel.frame = NSRect(x: 54, y: 20, width: 136, height: 18)
         vadCard.addSubview(vadHeaderLabel)
 
         vadValueBadge = makeLabel(text: "2.0s Natural (Default)", font: .systemFont(ofSize: 11, weight: .semibold), color: .white)
@@ -328,7 +330,7 @@ final class SettingsViewController: NSViewController {
         vadValueBadge.layer?.cornerCurve = .continuous
         vadValueBadge.layer?.borderWidth = 0.5
         vadValueBadge.layer?.borderColor = NSColor(white: 1.0, alpha: 0.15).cgColor
-        vadValueBadge.frame = NSRect(x: 184, y: 18, width: 146, height: 22)
+        vadValueBadge.frame = NSRect(x: 192, y: 18, width: 138, height: 22)
         vadCard.addSubview(vadValueBadge)
 
         vadSlider = NSSlider(value: 2.0, minValue: 0.8, maxValue: 4.0, target: self, action: #selector(vadSliderChanged(_:)))

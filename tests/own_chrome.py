@@ -47,7 +47,9 @@ def stop_while_it_waits():
 
 PAGES = {
     "/": b"<title>Links</title><a href=/paint target=_blank rel=noopener>Paint</a>",
-    "/paint": b"""<title>Paint</title><body style='margin:0'><button style='position:absolute;left:300px;top:100px'>Undo</button><canvas width=600 height=400></canvas><script>
+    "/paint": b"""<title>Paint</title><body style='margin:0'><button style='position:absolute;left:300px;top:100px'>Undo</button>
+      <div title='Eraser' class='tool selected' style='position:absolute;left:620px;top:10px;width:24px;height:24px'></div>
+      <div data-color='#d22' style='position:absolute;left:620px;top:50px;width:16px;height:16px;background:#d22'></div><canvas width=600 height=400></canvas><script>
       const c = document.querySelector('canvas'), g = c.getContext('2d'); let on = false;
       g.fillStyle = '#fff'; g.fillRect(0, 0, 600, 400); g.lineWidth = 6; g.strokeStyle = '#d22';
       c.onmousedown = e => { on = true; g.beginPath(); g.moveTo(e.offsetX, e.offsetY); };
@@ -82,6 +84,8 @@ def behind_another_tab(tools, address):
     time.sleep(1)
     seen = tools.look()
     assert seen["url"] == address + "/paint" and "Private" not in json.dumps(seen), seen
+    small = [(mark["label"], mark["value"]) for mark in seen["marks"]]
+    assert ("Eraser", "selected") in small and ("colour #d22", "") in small, small
     tools.own_tab.draw([{"points": [[20, 20], [80, 80]]}, {"points": [[50, 55], [35, 75], [50, 95], [65, 75], [50, 55]], "curved": True}])
     rows = tools.own_tab.drawing()
     assert sum(row.count("r") for row in rows) > 30 and rows[0].startswith("...."), rows
