@@ -66,6 +66,10 @@ jobs:
         timeout-minutes: 3
         env: {MAC_AGENT_HEADLESS: "1", MAC_AGENT_CHROME_PORT: "9444", MAC_AGENT_CHROME_PROFILE: "${{ runner.temp }}/chrome"}
         run: python3 tests/mac_web.py
+      - name: A tab of its own in someone's Chrome
+        if: always()
+        timeout-minutes: 2
+        run: python3 tests/own_chrome.py
       - name: One long task across a website, Calculator and TextEdit
         if: always()
         timeout-minutes: 3

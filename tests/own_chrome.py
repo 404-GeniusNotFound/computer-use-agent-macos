@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""A Chrome with a private tab open, as a person has it. The agent must get a tab of its own there and never touch the private one.
+
+    python3 tests/own_chrome.py
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
+import agent_v2  # noqa: E402
+import web  # noqa: E402
+
+CHROME = shutil.which("google-chrome") or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def page(title):
+    return f"data:text/html,<title>{title}</title><h1>{title}</h1><button>Go</button>"
+
+
+def main():
+    folder = tempfile.mkdtemp()
+    chrome = subprocess.Popen([CHROME, "--headless=new", "--no-first-run", "--remote-debugging-port=0", f"--user-data-dir={folder}", page("Private")]
+                              + (["--no-sandbox"] if os.name == "posix" and os.geteuid() == 0 else []), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    tools = agent_v2.Tools()
+    try:
+        web.OwnTab.FILE = Path(folder, "nothing")
+        try:
+            tools.open_url("https://slides.new")
+            raise AssertionError("it opened something without being allowed to")
+        except agent_v2.NotAllowed as error:
+            assert "chrome://inspect" in str(error), error
+        web.OwnTab.FILE = Path(folder, "DevToolsActivePort")
+        for _ in range(100):
+            if web.OwnTab.FILE.exists() and tools.own_tab.running():
+                break
+            time.sleep(0.1)
+        asked = []
+        tools.waiting = asked.append
+        agent_v2.OWN_CHROME = agent_v2.re.compile("data:|about:")
+        for title in ("First", "Second"):  # the second one in the same tab
+            tools.open_url(page(title))
+            time.sleep(0.5)
+            seen = tools.look()
+            assert title in seen["text"] and "Private" not in json.dumps(seen), seen
+        assert asked == ["Click Allow in Chrome"], asked
+        assert [p.target for p in tools.own_tab.pages.values()] == [tools.own_tab.page.target], "it is connected to more than its own tab"
+        port = web.OwnTab.FILE.read_text().split()[0]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as reply:
+            tabs = [tab["title"] for tab in json.load(reply) if tab["type"] == "page"]
+        assert sorted(tabs) == ["Private", "Second"], tabs
+        agent_v2.OWN_CHROME = agent_v2.re.compile("https://docs")
+        tools.own_tab.look = lambda: {"url": "https://mail.example/", "marks": [], "text": "secret", "title": ""}
+        try:
+            tools.look_at_page()
+            raise AssertionError("it read another site there")
+        except agent_v2.ToolError as error:
+            assert "secret" not in str(error)
+        print("OK: it has a tab of its own, and left the private one alone")
+    finally:
+        tools.close()
+        chrome.terminate()
+
+
+main()

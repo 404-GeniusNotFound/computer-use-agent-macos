@@ -91,7 +91,7 @@ How to work:
 4. When the person speaks of their screen, of "this" or of a window that is open, call look_around first. Then open_app also reaches the other apps it lists. Never say what you can or can't see before you have looked.
 5. A task can go through several apps and sites. Note what you need from one screen before you leave it. A link may open a new tab: the other tabs are listed as "browser tab" controls.
 6. When the screen shows that the task is finished, call finish. Copy the exact words that prove it into "evidence", in one unbroken piece, and tell the person the result in "say".
-7. If it can't be done, call give_up and say why. If a site needs a sign-in, leave its page open and ask the person to sign in there once, in that window, and then to say "go on".
+7. If it can't be done, call give_up and say why. If another site needs a sign-in, leave its page open and ask the person to sign in there once, in that window, and then to say "go on".
 
 Rules:
 - Every task ends with finish or give_up. Never end with an ordinary message.
@@ -120,6 +120,7 @@ def tool(name, description, required=(), **properties):
 MAX_SCREEN = 8500
 
 EDITOR = re.compile(r"https://docs\.google\.com/(?:presentation|document|spreadsheets)/")
+OWN_CHROME = re.compile(r"https://(?:docs\.google\.com/(?:presentation|document|spreadsheets)/|(?:slides|docs|sheets)\.new(?:[/?#]|$))")
 MAX_KEYS = 60
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 SCREEN = {"type": "integer", "description": "The number of the screen you read the control from"}
@@ -133,7 +134,7 @@ TOOLS = [
     tool("look_around", "See the window that the person has in front of them now, and which other apps are open."),
     tool("open_app", "Open or switch to a Mac app, for example Calculator or Notes. Chrome goes back to the web pages you had open, as you left them.", ["app"], app=TEXT),
     tool("new_document", "Start a new, empty document, note or window in a Mac app, such as TextEdit, and write text in it if you give any. Opens the app if needed.", ["app"], app=TEXT, text=TEXT, then_finish=THEN_FINISH),
-    tool("open_url", "Open a full https address in the agent's own Chrome.", ["url"], url=TEXT),
+    tool("open_url", "Open a full https address in the agent's own Chrome. Google Slides, Docs and Sheets open in the person's Chrome instead, where they are signed in.", ["url"], url=TEXT),
     tool("press", f"Press one control, or up to {MAX_LIST} in order, such as the keys of a calculation.", ["screen", "marks"],
          screen=SCREEN, marks={"type": "array", "items": NUMBER, "minItems": 1, "maxItems": MAX_LIST}, then_finish=THEN_FINISH),
     tool("type", "Put text into a field, replacing what is there. This does not press Return. Also picks from a list of choices, and sets a date (2026-12-31) or time (18:30).", ["screen", "mark", "text"], screen=SCREEN, mark=NUMBER, text=TEXT, then_finish=THEN_FINISH),
@@ -336,7 +337,9 @@ class Tools(v1.Tools):
 
     def __init__(self):
         super().__init__()
-        self.chrome = web.Chrome(v1.CHROME_PORT)
+        self.chrome = self.my_chrome = web.Chrome(v1.CHROME_PORT)
+        self.own_tab = web.OwnTab()  # in the person's everyday Chrome, for Google's editors only
+        self.waiting = lambda text: None  # called when the person has to click something
         self.in_front = False  # only an app that the person named comes to the front. The rest is done behind what they are doing
         self.visible = False  # True: everything is done in front, with a cursor that shows where
         self.pointer = None  # called with x, y, seconds and what it does there
@@ -350,7 +353,23 @@ class Tools(v1.Tools):
         except (web.ChromeError, OSError) as error:
             raise ToolError(str(error)) from None
 
+    def open_in_own_chrome(self, url):
+        """Google's editors need the person's account, so they open in a new tab of their own Chrome, where they are signed in."""
+        if not self.own_tab.connect():
+            if not self.own_tab.running():
+                raise NotAllowed("I need your own Chrome for that, where you are signed in. Open chrome://inspect/#remote-debugging there and tick the box that allows it. Then say: go on.")
+            self.waiting("Click Allow in Chrome")
+            if not self.own_tab.ask():
+                raise NotAllowed("Chrome didn't let me in. Say go on, and then click Allow when Chrome asks.")
+        self.chrome, self.surface, self.app = self.own_tab, "web", "Chrome"
+        self.in_chrome(self.chrome.open, url)
+        if self.visible:
+            self.in_chrome(self.chrome.show)
+
     def open_url(self, url):
+        if OWN_CHROME.match(url) and os.environ.get("MAC_AGENT_OWN_CHROME") != "0":
+            return self.open_in_own_chrome(url)
+        self.chrome = self.my_chrome
         if not self.chrome.connect():
             Path(v1.CHROME_PROFILE).mkdir(parents=True, exist_ok=True)
             failed = None
@@ -436,7 +455,8 @@ class Tools(v1.Tools):
         self.in_chrome(self.chrome.enter)
 
     def close(self):
-        self.chrome.close()
+        self.my_chrome.close()
+        self.own_tab.close()
         super().close()
 
     def call(self, name, **arguments):
@@ -468,6 +488,10 @@ class Tools(v1.Tools):
 
     def look_at_page(self):
         seen = self.in_chrome(self.chrome.look)
+        if self.chrome is self.own_tab and seen["url"].startswith("http") and not OWN_CHROME.match(seen["url"]):
+            if urlsplit(seen["url"]).hostname == "accounts.google.com":
+                raise NotAllowed("Google asks for a sign-in in your Chrome. Please sign in in that tab, then say: go on.")
+            raise ToolError("The tab in the person's own Chrome went to another site, and only Google's editors may be used there. open_url opens other sites in the agent's Chrome.")
         for number, mark in enumerate(seen["marks"], 1):
             mark["mark"] = number
         return seen
@@ -1175,6 +1199,7 @@ class AgentV2(v1.VoiceAgent):
         self.earlier = []  # the last requests and what came of them, for when Gemini has to start again
         self.notice, self.checked_plan = (lambda text: None), 0.0  # notice(text) tells the person something about their plan
         super().__init__(say, ask, tools=tools or Tools(), brain=brain or Antigravity(self.tool_call), log=log, settle=settle)
+        self.tools.waiting = lambda text: self.show(text=text)
 
     def tool_call(self, name, arguments):
         task = self.task

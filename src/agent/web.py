@@ -5,6 +5,7 @@ windows in which a page asks "Are you sure?". The scripts run apart from the pag
 """
 import itertools
 import json
+import socket
 import sys
 import threading
 import time
@@ -492,3 +493,50 @@ class Chrome:
         link, self.link = self.link, None
         if link:
             link.close()
+
+
+class OwnTab(Chrome):
+    """One tab in the Chrome that the person uses every day, where they are signed in. Only the tab that it opened itself is ever
+    connected to: the others are not listed, read or changed.
+
+    Chrome allows this when the person has turned it on in chrome://inspect/#remote-debugging, and asks them again for every connection."""
+    FILE = Path.home() / "Library/Application Support/Google/Chrome/DevToolsActivePort"
+
+    def __init__(self):
+        super().__init__(None)
+
+    def running(self):
+        """The address, or None if it is not turned on. Chrome leaves the file behind when it closes, so the port is tried too."""
+        try:
+            port, path = self.FILE.read_text().split()[:2]
+            socket.create_connection(("127.0.0.1", int(port)), timeout=1).close()
+        except (OSError, ValueError):
+            return None
+        return f"ws://127.0.0.1:{port}{path}"
+
+    def connect(self):
+        return bool(self.link)  # a new connection makes Chrome ask the person, so only ask() makes one
+
+    def ask(self, seconds=45):
+        """Connect. Chrome shows its question meanwhile. False means that nobody clicked Allow."""
+        address = self.running()
+        if not address:
+            return False
+        link = MinimalWebSocketClient(address, timeout=seconds)
+        try:
+            link.connect()
+        except OSError:
+            link.close()
+            return False
+        link.sock.settimeout(None)
+        self.answers, self.pages, self.current, self.link = {}, {}, None, link
+        threading.Thread(target=self.listen, args=(link,), daemon=True).start()
+        return True
+
+    def open(self, url):
+        if self.current not in self.pages:
+            target = self.send("Target.createTarget", url="about:blank")["targetId"]
+            self.current = self.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+            with self.news:
+                self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE)
+        super().open(url)
