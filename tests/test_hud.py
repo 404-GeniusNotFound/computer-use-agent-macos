@@ -101,7 +101,7 @@ class TestHUDPanel(unittest.TestCase):
             self.assertIn(key, data, f"config.json missing key {key}")
 
         self.assertIn(data["mode"], ["single_shot", "conversational"], "Invalid mode")
-        self.assertIn(data["speechEngine"], ["apple_on_device", "gemini_live"], "Invalid speechEngine")
+        self.assertIn(data["speechEngine"], ["open_on_device", "apple_on_device", "gemini_live"], "Invalid speechEngine")
         self.assertGreaterEqual(data["vadSilenceThreshold"], 0.8, "vadSilenceThreshold < 0.8")
         self.assertLessEqual(data["vadSilenceThreshold"], 4.0, "vadSilenceThreshold > 4.0")
         self.assertEqual(data["vadSilenceThreshold"], 2.0, "vadSilenceThreshold default must be 2.0s")

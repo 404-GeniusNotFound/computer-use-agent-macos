@@ -653,12 +653,12 @@ class BridgeIPCClient {
 
     /// BRIDGE_PORT points a second panel at a second bridge, for testing.
     private func address(_ text: String) -> URL? {
-        guard let port = ProcessInfo.processInfo.environment["BRIDGE_PORT"] else { return URL(string: text) }
+        guard let port = getenv("BRIDGE_PORT").map({ String(cString: $0) }) else { return URL(string: text) }
         return URL(string: text.replacingOccurrences(of: ":8765/", with: ":\(port)/"))
     }
     private let session = URLSession(configuration: .ephemeral)
 
-    func postTranscript(transcript: String, isFinal: Bool, completion: ((Bool, String?) -> Void)? = nil) {
+    func postTranscript(transcript: String, isFinal: Bool, typed: Bool = false, completion: ((Bool, String?) -> Void)? = nil) {
         let endpoints = [
             "http://127.0.0.1:8765/hud/input",
             "http://127.0.0.1:8765/api/voice-query"
@@ -670,6 +670,8 @@ class BridgeIPCClient {
             "isFinal": isFinal,
             "speech_engine": HUDConfigManager.shared.config.speechEngine,
             "source": "antigravity-hud",
+            "visible": !WorkMode.behind,
+            "typed": typed,  // or clicked, and not heard by the microphone
             "timestamp": Date().timeIntervalSince1970
         ]
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
@@ -682,7 +684,7 @@ class BridgeIPCClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = jsonData
-        request.timeoutInterval = 3.0
+        request.timeoutInterval = 15.0
 
         let task = session.dataTask(with: request) { data, response, error in
             var spoken: String? = nil
@@ -695,6 +697,18 @@ class BridgeIPCClient {
             completion?(ok, spoken)
         }
         task.resume()
+    }
+
+    /// Ask the agent something. The answer comes on the main thread, and is empty if there was none.
+    func request(_ path: String, method: String, completion: @escaping ([String: Any]) -> Void) {
+        guard let url = address("http://127.0.0.1:8765\(path)") else { return completion([:]) }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 30
+        session.dataTask(with: request) { data, _, _ in
+            let answer = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            DispatchQueue.main.async { completion(answer) }
+        }.resume()
     }
 
     func postAbort(reason: String = "emergency_kill_switch_esc") {
@@ -734,10 +748,12 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private(set) var isRecording = false
+    private var usingOpenModel = false
     private(set) var latestTranscript: String = ""
     private(set) var latestRMS: Float = 0.0
     private(set) var peakRMS: Float = 0.0
     private var lastVoiceActivityTime: Date = Date()
+    private var lastTextChange = Date()
     private var silenceTimer: Timer?
 
     // Audio RMS Energy Gate (< 0.025 RMS) & Minimum Directive Word Count Filters
@@ -764,10 +780,12 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         self.currentSpeechEngine = initialConfig.speechEngine
         speechRecognizer?.delegate = self
 
-        // Pre-warm audio engine hardware and queues to eliminate startup hesitation
-        let inputNode = audioEngine.inputNode
-        _ = inputNode.outputFormat(forBus: 0)
-        audioEngine.prepare()
+        // Pre-warm the audio hardware, so that listening starts without a pause. Not before the microphone is allowed:
+        // touching it then makes macOS ask, and the whole panel would wait for the answer.
+        if Permissions.microphone {
+            _ = audioEngine.inputNode.outputFormat(forBus: 0)
+            audioEngine.prepare()
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -781,6 +799,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         let config = (notification.object as? HUDConfig) ?? HUDConfigManager.shared.config
         self.vadSilenceThreshold = config.vadSilenceThreshold
         self.currentSpeechEngine = config.speechEngine
+        if config.speechEngine == OpenEars.engineName { OpenEars.shared.start() }
     }
 
     func requestAuthorization(completion: @escaping (Bool) -> Void) {
@@ -802,10 +821,56 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         }
         // Minimum word count filter: single phantom syllables are rejected
         let words = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-        guard words.count >= (expectsAnswer ? 1 : SpeechRecognizerManager.minDirectiveWordCount) else {
+        guard words.count >= (expectsAnswer || saysStop(trimmed) || isWholeInOneWord(trimmed) ? 1 : SpeechRecognizerManager.minDirectiveWordCount) else {
             return false
         }
         return true
+    }
+
+    /// "Stop" is one word, and it can't wait for the usual pause.
+    func saysStop(_ transcript: String) -> Bool {
+        let words = transcript.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
+        return !words.isEmpty && words.count <= 3 && words.contains { ["stop", "cancel", "abort"].contains($0) }
+    }
+
+    /// "Hi" and "thanks" are whole sentences. Other single words are more often noise.
+    func isWholeInOneWord(_ transcript: String) -> Bool {
+        let word = transcript.lowercased().trimmingCharacters(in: CharacterSet.letters.inverted)
+        return ["hi", "hello", "hey", "namaste", "thanks", "bye", "goodbye", "yes", "no", "okay", "ok", "continue"].contains(word)
+    }
+
+    /// Whether the microphone picked up the agent's own voice from the speakers.
+    static func isEcho(_ heard: String, of spoken: String) -> Bool {
+        func words(_ text: String) -> [String] { text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty } }
+        let heard = words(heard), spoken = Set(words(spoken))
+        guard heard.count >= 3 else { return false }
+        return Double(heard.filter(spoken.contains).count) >= Double(heard.count) * 0.8
+    }
+
+    /// How long to wait in silence before sending: short when what was said is complete, and the usual pause when more may come.
+    func pause(after transcript: String) -> TimeInterval {
+        let usual = max(0.8, min(4.0, vadSilenceThreshold))
+        let words = transcript.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        guard let first = words.first, let last = words.last else { return usual }
+        if saysStop(transcript) || isWholeInOneWord(transcript) { return 0.5 }
+        if isShortCommand(transcript) { return min(0.8, usual) }
+        let goesOn = ["and", "then", "to", "the", "a", "an", "on", "in", "for", "of", "with", "from", "at", "my", "or", "but", "so", "because", "um", "uh", "write", "say"].contains(last)
+        guard !goesOn, let end = transcript.trimmingCharacters(in: .whitespacesAndNewlines).last, ".?!".contains(end) else { return usual }
+        let asks = end == "?" || ["hi", "hello", "hey", "thank", "good", "how", "what", "who", "when", "where", "why", "which"].contains(first)
+        return min(asks && words.count >= 2 ? 0.8 : 1.2, usual)
+    }
+
+    /// Whether to send now. The sound decides, because the text of the open model comes a moment later. In a noisy room, where it is never quiet, the text does.
+    func isTimeToSend(_ transcript: String, silentFor silent: TimeInterval, unchangedFor unchanged: TimeInterval) -> Bool {
+        let wait = pause(after: transcript)
+        return silent >= wait && unchanged >= 0.35 || unchanged >= wait * 1.5
+    }
+
+    /// "Open Notes", "scroll down": complete as they are, so there is no need to wait for more.
+    func isShortCommand(_ transcript: String) -> Bool {
+        let words = transcript.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        return (2...4).contains(words.count) && ["open", "launch", "scroll", "go", "press", "click"].contains(words[0])
+            && !["and", "then", "to", "the", "on", "in", "for"].contains(words[words.count - 1])
     }
 
     // Allows tests to verify sanity gate logic with controlled peak RMS
@@ -824,6 +889,10 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         // Cancel previous task if active
         recognitionTask?.cancel()
         recognitionTask = nil
+
+        usingOpenModel = currentSpeechEngine == OpenEars.engineName && OpenEars.shared.isReady
+        if usingOpenModel { return try startWithOpenModel() }
+        if currentSpeechEngine == OpenEars.engineName { OpenEars.shared.start() }  // still loading, or it stopped: Apple listens this time
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -858,48 +927,13 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
 
             if let result = result {
                 let text = result.bestTranscription.formattedString
-                self.latestTranscript = text
-                DispatchQueue.main.async {
-                    self.onInterimTranscript?(text)
-
-                    // Audio RMS Gated Silence Detector:
-                    // Dynamically bound to vadSilenceThreshold (0.8s - 4.0s).
-                    // Audio RMS gating prevents brief mid-sentence pauses from prematurely triggering submission.
-                    // Minimum word count and RMS energy gate (< 0.025 RMS) prevent spurious ambient noise submissions.
-                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        self.silenceTimer?.invalidate()
-                        let threshold = max(0.8, min(4.0, self.vadSilenceThreshold))
-                        self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold, repeats: false) { [weak self] _ in
-                            guard let self = self else { return }
-                            let elapsed = Date().timeIntervalSince(self.lastVoiceActivityTime)
-                            // If user is actively making sound or voiced recently (< 70% threshold elapsed), postpone
-                            if self.latestRMS >= SpeechRecognizerManager.minAudioRMSEnergyThreshold || elapsed < (threshold * 0.70) {
-                                self.silenceTimer?.invalidate()
-                                self.silenceTimer = Timer.scheduledTimer(withTimeInterval: threshold * 0.40, repeats: false) { [weak self] _ in
-                                    guard let self = self else { return }
-                                    if self.isValidDirective(transcript: self.latestTranscript) {
-                                        self.onSilenceDetected?()
-                                    } else {
-                                        print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
-                                    }
-                                }
-                            } else {
-                                if self.isValidDirective(transcript: self.latestTranscript) {
-                                    self.onSilenceDetected?()
-                                } else {
-                                    print("[HUD] Spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllable ignored in silence detection: '\(self.latestTranscript)' (peakRMS=\(self.peakRMS))")
-                                }
-                            }
-                        }
-                    }
-                }
+                DispatchQueue.main.async { self.heard(text) }
                 if result.isFinal {
                     DispatchQueue.main.async {
                         if self.isValidDirective(transcript: text) {
                             self.onFinalTranscript?(text)
                         } else {
-                            print("[HUD] Spurious final transcript ignored by sanity gate: '\(text)' (peakRMS=\(self.peakRMS))")
+                            print("[HUD] Spurious final transcript ignored by sanity gate (peakRMS=\(self.peakRMS))")
                         }
                         self.stopRecording()
                     }
@@ -915,16 +949,71 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         }
     }
 
+    /// The same microphone, with the open model in src/voice/open_ears.py doing the listening.
+    private func startWithOpenModel() throws {
+        OpenEars.shared.begin()
+        OpenEars.shared.onText = { [weak self] text in
+            guard let self = self, self.isRecording else { return }
+            self.heard(text)
+        }
+        let inputNode = audioEngine.inputNode
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputNode.outputFormat(forBus: 0)) { [weak self] (buffer, _) in
+            OpenEars.shared.hear(buffer)
+            self?.computeRMS(buffer: buffer)
+        }
+        audioEngine.prepare()
+        try audioEngine.start()
+        isRecording = true
+        lastVoiceActivityTime = Date()
+    }
+
+    /// Stop the microphone and hand over everything that was said, including the last words.
+    func finish(_ completion: @escaping (String) -> Void) {
+        let soFar = latestTranscript
+        guard usingOpenModel else {
+            stopRecording()
+            return completion(soFar)
+        }
+        guard isRecording else { return }  // already finishing: Return and a pause can come together
+        stopMicrophone()
+        OpenEars.shared.end { completion($0 ?? soFar) }
+    }
+
+    /// The words so far, from either engine. Submits them once the person has been quiet for long enough.
+    private func heard(_ text: String) {
+        latestTranscript = text
+        onInterimTranscript?(text)
+
+        lastTextChange = Date()
+        guard silenceTimer == nil else { return }
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
+            guard let self = self else { return timer.invalidate() }
+            let now = Date(), said = self.latestTranscript
+            guard self.isTimeToSend(said, silentFor: now.timeIntervalSince(self.lastVoiceActivityTime), unchangedFor: now.timeIntervalSince(self.lastTextChange)),
+                  self.isValidDirective(transcript: said) else { return }  // noise and stray syllables are not sent
+            print("[HUD] Sent \(Int(now.timeIntervalSince(self.lastVoiceActivityTime) * 1000)) ms after the last sound")
+            timer.invalidate()
+            self.silenceTimer = nil
+            self.onSilenceDetected?()
+        }
+    }
+
     func stopRecording() {
         guard isRecording else { return }
-        silenceTimer?.invalidate()
-        silenceTimer = nil
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        stopMicrophone()
+        if usingOpenModel { OpenEars.shared.cancel() }
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
+    }
+
+    private func stopMicrophone() {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
         isRecording = false
     }
 
@@ -1084,7 +1173,10 @@ final class LocalTTSManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerD
         }
     }
 
+    private(set) var lastSpoken = (text: "", at: Date.distantPast)
+
     func speak(_ text: String, interrupt: Bool = true) {
+        lastSpoken = (text, Date())
         if interrupt && synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -1121,19 +1213,14 @@ class GlobalHotkeyManager {
     var onEscapePressed: (() -> Void)?
     var onReturnPressed: (() -> Void)?
 
-    private var commandSpaceRef: EventHotKeyRef?
+    private var chosenRef: EventHotKeyRef?
+    private var chosen = ""
     private var optionSpaceRef: EventHotKeyRef?
-    private var controlSpaceRef: EventHotKeyRef?
     private var escapeRef: EventHotKeyRef?
     private var localMonitor: Any?
     private var globalMonitor: Any?
 
     func registerHotkeys() {
-        let hotKeyID1 = EventHotKeyID(signature: OSType(0x41475631), id: 1) // AGV1 (Option+Space)
-        let hotKeyID2 = EventHotKeyID(signature: OSType(0x41475632), id: 2) // AGV2 (Escape)
-        let hotKeyID3 = EventHotKeyID(signature: OSType(0x41475633), id: 3) // AGV3 (Control+Space)
-        let hotKeyID4 = EventHotKeyID(signature: OSType(0x41475634), id: 4) // AGV4 (Command+Space)
-
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
 
@@ -1144,7 +1231,7 @@ class GlobalHotkeyManager {
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hkID)
 
             DispatchQueue.main.async {
-                if hkID.id == 1 || hkID.id == 3 || hkID.id == 4 {
+                if hkID.id == 1 || hkID.id == 4 {
                     manager.onOptionSpacePressed?()
                 } else if hkID.id == 2 {
                     manager.onEscapePressed?()
@@ -1153,20 +1240,16 @@ class GlobalHotkeyManager {
             return noErr
         }, 1, &eventType, selfPtr, nil)
 
-        // Command+Space (keyCode 49, cmdKey = 0x0100) - Default hotkey
-        RegisterEventHotKey(UInt32(49), UInt32(cmdKey), hotKeyID4, GetApplicationEventTarget(), 0, &commandSpaceRef)
-
-        // Option+Space (kVK_Space = 49, optionKey = 0x0800)
-        RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), hotKeyID1, GetApplicationEventTarget(), 0, &optionSpaceRef)
-
-        // Control+Space (kVK_Space = 49, controlKey = 0x1000) - Never conflicts with Siri (Cmd+Space)
-        RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey), hotKeyID3, GetApplicationEventTarget(), 0, &controlSpaceRef)
-
-        // Esc Emergency Kill Switch (kVK_Escape = 53, no modifiers)
-        RegisterEventHotKey(UInt32(kVK_Escape), 0, hotKeyID2, GetApplicationEventTarget(), 0, &escapeRef)
+        // Option+Space always works, because Spotlight may already own Command+Space (keyCode 49, cmdKey = 0x0100)
+        RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), EventHotKeyID(signature: OSType(0x41475631), id: 1), GetApplicationEventTarget(), 0, &optionSpaceRef)
+        registerChosenShortcut()
+        NotificationCenter.default.addObserver(forName: HUDConfigManager.configDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.registerChosenShortcut()
+        }
 
         // NSEvent local backup monitor
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.window is CommandPanel && [36, 53].contains(event.keyCode) { return event }  // it has a text field, which needs both
             if event.keyCode == 53 { // Esc
                 self?.onEscapePressed?()
                 return nil
@@ -1188,29 +1271,48 @@ class GlobalHotkeyManager {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Esc
                 DispatchQueue.main.async {
+                    guard self?.holdsEscape == true else { return }
                     self?.onEscapePressed?()
                 }
             }
         }
     }
 
-    func unregisterHotkeys() {
-        if let ref = commandSpaceRef {
+    /// The shortcut picked in the settings, in addition to Option+Space.
+    private func registerChosenShortcut() {
+        let wanted = HUDConfigManager.shared.config.hotkey
+        guard wanted != chosen else { return }
+        if let ref = chosenRef { UnregisterEventHotKey(ref) }
+        chosenRef = nil
+        chosen = wanted
+        let keys = ["command_space": cmdKey, "control_space": controlKey, "command_shift_space": cmdKey | shiftKey]
+        guard let modifiers = keys[wanted] else { return }  // Option+Space is already there
+        RegisterEventHotKey(UInt32(kVK_Space), UInt32(modifiers), EventHotKeyID(signature: OSType(0x41475634), id: 4), GetApplicationEventTarget(), 0, &chosenRef)
+    }
+
+    var holdsEscape: Bool { escapeRef != nil }
+
+    /// Escape stops the agent while the panel shows or a task runs. The rest of the time it belongs to the other apps.
+    func holdEscape(_ hold: Bool) {
+        if hold && escapeRef == nil {
+            RegisterEventHotKey(UInt32(kVK_Escape), 0, EventHotKeyID(signature: OSType(0x41475632), id: 2), GetApplicationEventTarget(), 0, &escapeRef)
+        } else if !hold, let ref = escapeRef {
             UnregisterEventHotKey(ref)
-            commandSpaceRef = nil
+            escapeRef = nil
+        }
+    }
+
+    func unregisterHotkeys() {
+        if let ref = chosenRef {
+            UnregisterEventHotKey(ref)
+            chosenRef = nil
+            chosen = ""
         }
         if let ref = optionSpaceRef {
             UnregisterEventHotKey(ref)
             optionSpaceRef = nil
         }
-        if let ref = controlSpaceRef {
-            UnregisterEventHotKey(ref)
-            controlSpaceRef = nil
-        }
-        if let ref = escapeRef {
-            UnregisterEventHotKey(ref)
-            escapeRef = nil
-        }
+        holdEscape(false)
         if let monitor = localMonitor {
             NSEvent.removeMonitor(monitor)
             localMonitor = nil
@@ -1244,6 +1346,10 @@ class HUDPanel: NSPanel {
     // Touch & State Handlers
     var onUserTappedPill: (() -> Void)?
     var onUserRightTappedPill: (() -> Void)?
+    var onChange: (() -> Void)?
+    /// When the command panel shows everything, this one only keeps the state. `shown` is then what would be on the screen.
+    var isDrawn = true
+    private var shown = false
     private(set) var currentState: HUDState = .idle
     private(set) var currentSpeechEngine: String = "apple_on_device"
 
@@ -1274,6 +1380,18 @@ class HUDPanel: NSPanel {
     // STRICT NON-ACTIVATING OVERRIDES: Prevent focus stealing from active apps
     override var canBecomeKey: Bool { return false }
     override var canBecomeMain: Bool { return false }
+
+    override var isVisible: Bool { isDrawn ? super.isVisible : shown }
+
+    override func orderFrontRegardless() {
+        shown = true
+        if isDrawn { super.orderFrontRegardless() }
+    }
+
+    override func orderOut(_ sender: Any?) {
+        shown = false
+        super.orderOut(sender)
+    }
 
     private func setupUI() {
         let root = HUDInteractiveContentView(frame: frame)
@@ -1415,6 +1533,11 @@ class HUDPanel: NSPanel {
 
     func transitionTo(state: HUDState, animated: Bool = true) {
         self.currentState = state
+        defer { onChange?() }
+        guard isDrawn else {
+            if case .aborted = state { idleAfterAbort() }
+            return
+        }
 
         // Reset visibility of indicators
         nucleusOrbView.isHidden = true
@@ -1494,16 +1617,19 @@ class HUDPanel: NSPanel {
             subtitleLabel.frame = NSRect(x: 62, y: 14, width: 160, height: 24)
             animateToDimensions(width: 230, height: 52)
 
-            // Auto-revert back to idle after 1.8s
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
-                if case .aborted = self?.currentState {
-                    self?.transitionTo(state: .idle)
-                }
-            }
+            idleAfterAbort()
         }
 
         // Center vertical alignment of indicator container
         indicatorContainer.frame.origin.y = (frame.height - 52) / 2.0
+    }
+
+    private func idleAfterAbort() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            if case .aborted = self?.currentState {
+                self?.transitionTo(state: .idle)
+            }
+        }
     }
 
     func updateWaveform(level: Float) {
@@ -1514,10 +1640,11 @@ class HUDPanel: NSPanel {
     // MARK: - Ephemeral On-Demand Summon & Dismissal Lifecycle
 
     func summon(animated: Bool = true, completion: (() -> Void)? = nil) {
+        GlobalHotkeyManager.shared.holdEscape(true)
         positionInBottomMiddle(animate: false)
         self.orderFrontRegardless()
 
-        if animated {
+        if animated && isDrawn {
             self.alphaValue = 0.0
             if let cv = self.contentView {
                 cv.wantsLayer = true
@@ -1548,23 +1675,69 @@ class HUDPanel: NSPanel {
         SpeechRecognizerManager.shared.stopRecording()
         transitionTo(state: .idle, animated: false)
 
-        if animated {
+        if animated && isDrawn {
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.25 // Smooth fade out and dismiss over 250ms
                 context.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 self.animator().alphaValue = 0.0
             }, completionHandler: { [weak self] in
-                self?.orderOut(nil)
-                self?.alphaValue = 1.0
-                self?.transitionTo(state: .idle, animated: false)
+                guard let self = self else { return }
+                self.alphaValue = 1.0
+                if !self.isWorking {  // a task may have begun during the fade
+                    self.orderOut(nil)
+                    self.transitionTo(state: .idle, animated: false)
+                    GlobalHotkeyManager.shared.holdEscape(false)
+                }
                 completion?()
             })
         } else {
             self.orderOut(nil)
             self.alphaValue = 1.0
             self.transitionTo(state: .idle, animated: false)
+            GlobalHotkeyManager.shared.holdEscape(isWorking && !WorkMode.behind)
             completion?()
         }
+    }
+
+    /// The same after a while, when the person may have begun to speak again.
+    func dismissUnlessBusy() {
+        if case .listening = currentState { return }
+        dismissUnlessWorking()
+    }
+
+    // MARK: - Showing what the agent is doing
+
+    private(set) var isWorking = false
+    private var workTimer: Timer?
+
+    /// Keep the panel up during a task, with the step the agent is on.
+    func showWork(_ text: String) {
+        isWorking = true
+        workTimer?.invalidate()  // if the agent disappears, the panel must not stay for ever
+        workTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: false) { [weak self] _ in self?.endWork(after: 0) }
+        GlobalHotkeyManager.shared.holdEscape(!WorkMode.behind)  // in the background, Escape belongs to the app that the person is in
+        if case .listening = currentState { return }
+        if !isVisible { summon(animated: true) }
+        transitionTo(state: .actuating(action: text))
+    }
+
+    func endWork(after seconds: Double) {
+        AgentCursor.shared.hide()
+        isWorking = false
+        workTimer?.invalidate()
+        onChange?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self = self, !self.isWorking else { return }
+            if case .listening = self.currentState { return }
+            self.dismiss(animated: true)
+        }
+    }
+
+    /// Used after something was said: the panel goes away, unless a task is running.
+    func dismissUnlessWorking() {
+        guard isWorking else { return dismiss(animated: true) }
+        SpeechRecognizerManager.shared.stopRecording()
+        transitionTo(state: .actuating(action: "Working"))
     }
 
     // MARK: - Transcript Submission Guard
@@ -1578,7 +1751,7 @@ class HUDPanel: NSPanel {
             isListening = false
         }
         guard (isListening || isVisible) && currentState != .idle else {
-            print("[HUD] Dropping pending transcript: panel is dismissed or not listening (state: \(currentState.name), visible: \(isVisible)): '\(text)'")
+            print("[HUD] Dropping pending transcript: panel is dismissed or not listening (state: \(currentState.name), visible: \(isVisible))")
             return false
         }
         return true
@@ -1594,6 +1767,10 @@ class HUDPanel: NSPanel {
         // 2. Play 0ms audio feedback
         NSSound(named: "Bottle")?.play()
 
+        isWorking = false
+        workTimer?.invalidate()
+        AgentCursor.shared.hide()
+
         // 3. Post abort to bridge daemon
         BridgeIPCClient.shared.postAbort(reason: "emergency_kill_switch_esc")
 
@@ -1607,6 +1784,8 @@ class HUDLocalServer {
     private var listener: NWListener?
     weak var panel: HUDPanel?
     var onAsk: ((String) -> Void)?
+    var onSpeak: ((String) -> Void)?
+    var onNotice: ((String) -> Void)?
 
     init(panel: HUDPanel?) {
         self.panel = panel
@@ -1688,10 +1867,40 @@ class HUDLocalServer {
             }
         } else if method == "POST" && path == "/speak" {
             if let text = bodyData["text"] as? String {
-                DispatchQueue.main.async {
-                    LocalTTSManager.shared.speak(text)
+                DispatchQueue.main.async { [weak self] in
+                    if let onSpeak = self?.onSpeak { onSpeak(text) } else { LocalTTSManager.shared.speak(text) }
                 }
                 return httpResponse(code: 200, body: "{\"status\":\"ok\",\"spoken\":\"\(text)\"}")
+            }
+        } else if method == "POST" && path == "/work" {
+            let text = bodyData["text"] as? String, seconds = bodyData["done"] as? Double
+            DispatchQueue.main.async { [weak self] in
+                if let seconds = seconds {
+                    self?.panel?.endWork(after: seconds)
+                    WorkWindow.shared.end(nil)
+                } else {
+                    self?.panel?.showWork(text ?? "Working")
+                    if let opens = bodyData["opens"] as? String { FrontKeeper.shared.expect(opens) }
+                    WorkWindow.shared.work(text ?? "Working", app: bodyData["app"] as? String ?? "", window: bodyData["window"] as? String ?? "", needs: bodyData["needs"] as? String ?? "")
+                }
+            }
+            return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+        } else if method == "POST" && path == "/notice" {
+            if let text = bodyData["text"] as? String {
+                DispatchQueue.main.async { [weak self] in self?.onNotice?(text) }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+            }
+        } else if method == "POST" && path == "/cursor" {
+            if let x = bodyData["x"] as? Double, let y = bodyData["y"] as? Double {
+                let seconds = bodyData["seconds"] as? Double ?? 0.3
+                DispatchQueue.main.async { AgentCursor.shared.go(x: x, y: y, seconds: seconds) }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
+            }
+        } else if method == "POST" && path == "/second-look" {
+            if let yours = bodyData["yours"] as? String, let theirs = bodyData["theirs"] as? String {
+                let window = bodyData["window"] as? String ?? ""
+                DispatchQueue.main.async { SecondLookCard.shared.show(yours: yours, theirs: theirs, window: window) }
+                return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
             }
         } else if method == "POST" && path == "/ask" {
             if let text = bodyData["text"] as? String {
@@ -1750,56 +1959,254 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var panel: HUDPanel!
     var server: HUDLocalServer!
 
+    let commandPanel = CommandPanel()
+    private var agentIsReady = !AgentProcess.needed
+    private var waiting: String?       // a request that was typed before the agent was ready
+    private var voiceIsSetUp = false
+    private var lastWasTyped = false   // then the answer is shown and not spoken
+    private var skippedSetup = false
+    private var controlTimer: Timer?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if AgentProcess.needed {  // first, because it takes the longest
+            AgentProcess.shared.onNews = { [weak self] news in self?.hear(news) }
+            commandPanel.show(notice: "Starting. This takes a few seconds.")
+            AgentProcess.shared.start()
+        }
         PhononVoice.shared.start()
+        if HUDConfigManager.shared.config.speechEngine == OpenEars.engineName { OpenEars.shared.start() }
         // Run as accessory (no dock icon, never steals main focus)
         NSApp.setActivationPolicy(.accessory)
 
         panel = HUDPanel()
-        // On launch, the panel is hidden (orderOut(nil))
-        panel.alphaValue = 0.0
+        // The command panel draws what this one knows
+        panel.isDrawn = false
         panel.orderOut(nil)
+        panel.onChange = { [weak self] in
+            guard let self = self else { return }
+            self.commandPanel.show(state: self.panel.currentState, working: self.panel.isWorking)
+        }
+        setupCommandPanel()
+        WorkWindow.shared.onStop = { GlobalHotkeyManager.shared.onEscapePressed?() }
+        WorkWindow.shared.onAnswer = { [weak self] answer in self?.submitTyped(answer) }
+        WorkWindow.shared.onOpenPanel = { [weak self] in self?.commandPanel.open() }
+        FrontKeeper.shared.isNeeded = { [weak self] in WorkMode.behind && self?.panel.isWorking == true }
+        FrontKeeper.shared.start()
 
         server = HUDLocalServer(panel: panel)
         server.onAsk = { [weak self] question in self?.askAndListen(question) }
-        server.start(port: UInt16(ProcessInfo.processInfo.environment["HUD_PORT"] ?? "") ?? 8767)
+        server.onSpeak = { [weak self] text in
+            guard let self = self else { return }
+            self.commandPanel.show(answer: text)
+            if WorkMode.behind && !self.commandPanel.isVisible { WorkWindow.shared.end(text) }
+            guard !self.lastWasTyped, self.commandPanel.isVisible else { return }  // a closed panel stays quiet
+            if case .listening(let heard) = self.panel.currentState {
+                guard heard.isEmpty else { return }  // the person is talking: show it and stay quiet
+                SpeechRecognizerManager.shared.stopRecording()  // or it would hear itself. It listens again afterwards
+                self.panel.transitionTo(state: .actuating(action: text))
+            }
+            LocalTTSManager.shared.speak(text)
+        }
+        server.onNotice = { [weak self] text in self?.commandPanel.show(answer: text) }
+        if !AgentProcess.needed {
+            server.start(port: getenv("HUD_PORT").flatMap { UInt16(String(cString: $0)) } ?? 8767)
+        }
 
         // Integrate Menu Bar Status Item
-        HUDStatusItem.shared.setup(panel: panel, onTriggerVoice: { [weak self] in
-            guard let self = self else { return }
-            if case .listening = self.panel.currentState {
-                self.finishVoiceRecognition()
-            } else {
-                self.panel.summon(animated: true) { [weak self] in
-                    self?.startVoiceRecognition()
-                }
-            }
-        })
+        HUDStatusItem.shared.setup(panel: panel, onTriggerVoice: { [weak self] in self?.speakOrSend() })
+        HUDStatusItem.shared.onShowPanel = { [weak self] in self?.commandPanel.open() }
+        HUDStatusItem.shared.onPlan = { [weak self] in self?.showPlan() }
+        HUDStatusItem.shared.onSwitchAccount = { [weak self] in self?.offerToSwitchAccount() }
+        SecondLook.onRefused = { [weak self] text in
+            self?.commandPanel.show(answer: text)
+            self?.commandPanel.orderFrontRegardless()
+        }
+        HUDStatusItem.shared.onHidePanel = { [weak self] in self?.closePanel() }
+        HUDStatusItem.shared.panelIsOpen = { [weak self] in self?.commandPanel.isVisible ?? false }
+
+        if !UserDefaults.standard.bool(forKey: "ConversationIsDefault") {  // once, so that turning it off in the menu lasts
+            UserDefaults.standard.set(true, forKey: "ConversationIsDefault")
+            HUDConfigManager.shared.update { $0.mode = "conversational" }
+        }
 
         setupHotkeys()
-        setupSpeech()
+        if !AgentProcess.needed || (Permissions.microphone && Permissions.speech) { setupSpeech() }
         setupConversationalMode()
         startStdinListener()
+        commandPanel.orderFrontRegardless()
     }
 
-    private func setupHotkeys() {
-        GlobalHotkeyManager.shared.onOptionSpacePressed = { [weak self] in
-            guard let self = self else { return }
-            if case .listening = self.panel.currentState {
-                // Pressing Command + Space again while listening finishes/submits immediately
-                self.finishVoiceRecognition()
-            } else {
-                // Pressing Command + Space summons the panel at bottom-center with a spring scale/fade-in and immediately starts voice recording
-                self.panel.summon(animated: true) { [weak self] in
-                    self?.startVoiceRecognition()
+    /// Clicking the app again, in the Dock or in Finder, brings the panel back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        commandPanel.open()
+        return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        AgentProcess.shared.stop()
+    }
+
+    // MARK: - The command panel
+
+    private func setupCommandPanel() {
+        commandPanel.onSubmit = { [weak self] text in self?.submitTyped(text) }
+        commandPanel.onMicrophone = { [weak self] in self?.speakOrSend() }
+        commandPanel.onStop = { GlobalHotkeyManager.shared.onEscapePressed?() }
+        commandPanel.onMenu = { button in HUDStatusItem.shared.showMenu(under: button) }
+        commandPanel.onClose = { [weak self] in self?.closePanel() }
+    }
+
+    /// Off the screen, and quiet: it stops its task, its voice and the microphone, so that nothing comes back by itself.
+    /// While it works in the background, closing only puts the panel away.
+    private func closePanel() {
+        if WorkMode.behind && panel.isWorking {
+            LocalTTSManager.shared.stop()
+            commandPanel.giveBackKeyboard()
+            return commandPanel.orderOut(nil)
+        }
+        var listening = false
+        if case .listening = panel.currentState { listening = true }
+        if panel.isWorking || listening || !commandPanel.stopButton.isHidden { GlobalHotkeyManager.shared.onEscapePressed?() }
+        listenAfterSpeaking = false
+        inConversation = false
+        LocalTTSManager.shared.stop()
+        commandPanel.giveBackKeyboard()
+        commandPanel.orderOut(nil)
+    }
+
+    /// What the agent's process reports: its ports, that it is ready, or what is wrong.
+    private func hear(_ news: [String: Any]) {
+        if let bridge = news["bridge"] as? Int, let own = news["panel"] as? Int, let port = UInt16(exactly: own) {
+            setenv("BRIDGE_PORT", String(bridge), 1)
+            server.start(port: port)
+        }
+        if let trouble = news["trouble"] as? String {
+            agentIsReady = false
+            let link = (news["link"] as? String).flatMap(URL.init(string:))
+            commandPanel.show(notice: trouble, button: link == nil ? "Try again" : "Open the page") {
+                guard let link = link else { return AgentProcess.shared.restart() }
+                NSWorkspace.shared.open(link)
+            }
+            troubleShown = true
+        } else if news["ready"] != nil {
+            agentIsReady = true
+            troubleShown = false
+            commandPanel.show(notice: "")
+            offerSetup()
+            if let text = waiting {
+                waiting = nil
+                submitTyped(text)
+            }
+        } else if news["ended"] != nil {
+            agentIsReady = false
+            panel.endWork(after: 0)
+            if !troubleShown {
+                commandPanel.show(notice: "The agent stopped. What it wrote is in ~/.antigravity/run-v2/panel.log.", button: "Start again") { [weak self] in
+                    self?.commandPanel.show(notice: "Starting.")
+                    AgentProcess.shared.start()
                 }
             }
         }
+    }
+    private var troubleShown = false
+
+    /// One explanation and one button for everything macOS wants to be asked. Typing works without the microphone, and websites work without control.
+    private func offerSetup() {
+        guard AgentProcess.needed, !skippedSetup else { return }
+        let voice = Permissions.voiceCanBeAsked, control = !Permissions.control
+        guard voice || control else { return }
+        let wants = [control ? "control your apps" : "", voice ? "use the microphone and turn speech into text" : ""].filter { !$0.isEmpty }.joined(separator: ", and ")
+        commandPanel.show(notice: "macOS will ask you to let Mac Agent \(wants). You can also start with a website now.", button: "Allow…") { [weak self] in
+            self?.askForEverything()
+        }
+    }
+
+    private func askForEverything() {
+        let control = { [weak self] in
+            guard let self = self else { return }
+            self.setupSpeech()
+            guard !Permissions.control else { return self.commandPanel.show(notice: "") }
+            Permissions.askForControl()
+            self.commandPanel.show(notice: "Now turn on Mac Agent in System Settings. I'll notice when it's on.", button: "Open System Settings") {
+                Permissions.openSettings("Privacy_Accessibility")
+            }
+            self.controlTimer?.invalidate()
+            self.controlTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] timer in
+                guard Permissions.control else { return }
+                timer.invalidate()
+                self?.agentIsReady = false
+                self?.commandPanel.show(notice: "Thank you. Starting again with that.")
+                AgentProcess.shared.restart()
+            }
+        }
+        if Permissions.voiceCanBeAsked { Permissions.askForVoice(then: control) } else { control() }
+    }
+
+    private func showPlan() {
+        commandPanel.show(answer: "Asking Google how much is left…")
+        BridgeIPCClient.shared.request("/api/plan", method: "GET") { [weak self] answer in
+            let left = (answer["left"] as? [[String: Any]] ?? []).compactMap { bucket -> String? in
+                guard let window = bucket["window"] as? String, let share = bucket["share"] as? Double else { return nil }
+                return String(format: "%.2f", share * 100) + "% of the \(window) limit"  // a question takes about 0.05%
+            }
+            self?.commandPanel.show(answer: left.isEmpty ? "Google didn't say how much is left." : "Left for Gemini on this account: " + left.joined(separator: ", ") + ".")
+        }
+    }
+
+    /// Only by hand. Google may restrict accounts that are switched to get past a limit.
+    private func offerToSwitchAccount() {
+        commandPanel.show(answer: "")
+        commandPanel.show(notice: "This signs out here and opens Google's sign-in, where you choose the account. Google may restrict accounts that are switched to get past a limit.", button: "Sign Out and Switch") { [weak self] in
+            self?.commandPanel.show(notice: "")
+            self?.commandPanel.show(answer: "Finish the sign-in in your browser.")
+            BridgeIPCClient.shared.request("/api/switch-account", method: "POST") { answer in
+                if answer["ok"] as? Bool != true { self?.commandPanel.show(answer: "I couldn't start the sign-in.") }
+            }
+        }
+        commandPanel.orderFrontRegardless()
+    }
+
+    private func submitTyped(_ text: String) {
+        guard agentIsReady else {
+            waiting = text
+            if !troubleShown { commandPanel.show(notice: "Starting. Then I'll do: \(text)") }
+            return
+        }
+        lastWasTyped = true
+        inConversation = false
+        listenAfterSpeaking = false
+        SpeechRecognizerManager.shared.stopRecording()
+        LocalTTSManager.shared.stop()
+        send(text)
+    }
+
+    /// The microphone button: start listening, or send what was said so far.
+    private func speakOrSend() {
+        if case .listening = panel.currentState { return finishVoiceRecognition() }
+        guard agentIsReady else { return }
+        if AgentProcess.needed && !(Permissions.microphone && Permissions.speech) {
+            if Permissions.voiceCanBeAsked {
+                return Permissions.askForVoice { [weak self] in
+                    self?.setupSpeech()
+                    if Permissions.microphone { self?.speakOrSend() }
+                }
+            }
+            if !Permissions.microphone {
+                return commandPanel.show(notice: "The microphone is turned off for Mac Agent.", button: "Open System Settings") { Permissions.openSettings("Privacy_Microphone") }
+            }
+        }
+        commandPanel.orderFrontRegardless()
+        panel.summon(animated: true) { [weak self] in self?.startVoiceRecognition() }
+    }
+
+    private func setupHotkeys() {
+        GlobalHotkeyManager.shared.onOptionSpacePressed = { [weak self] in self?.speakOrSend() }
 
         GlobalHotkeyManager.shared.onEscapePressed = { [weak self] in
             guard let self = self else { return }
             // Pressing Escape aborts and fades out
             self.listenAfterSpeaking = false
+            self.inConversation = false
             SpeechRecognizerManager.shared.expectsAnswer = false
             self.panel.triggerEmergencyAbort()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -1840,6 +2247,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupSpeech() {
+        guard !voiceIsSetUp else { return }
+        voiceIsSetUp = true
         SpeechRecognizerManager.shared.onInterimTranscript = { [weak self] text in
             guard let self = self else { return }
             if case .listening = self.panel.currentState {
@@ -1863,8 +2272,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.panel.updateWaveform(level: rms)
         }
 
-        SpeechRecognizerManager.shared.requestAuthorization { authorized in
-            if !authorized {
+        Permissions.askForVoice {
+            if !Permissions.speech {
                 print("[HUD] Speech authorization pending or denied")
             }
         }
@@ -1874,6 +2283,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Speak a question from the agent, then open the microphone once for the answer.
     private func askAndListen(_ question: String) {
+        if WorkMode.behind {  // the person is busy with something else, perhaps in a call: nothing is said aloud, and the microphone stays off
+            listenAfterSpeaking = false
+            inConversation = false
+            if commandPanel.isVisible { commandPanel.show(question: question) }
+            return WorkWindow.shared.ask(question)
+        }
+        commandPanel.show(question: question)
+        if !commandPanel.isVisible { commandPanel.orderFrontRegardless() }  // it can't go on without an answer
+        guard !lastWasTyped else { return panel.showWork(question) }
         let ask = { [weak self] in
             guard let self = self else { return }
             self.panel.transitionTo(state: .actuating(action: question))
@@ -1892,22 +2310,36 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.startVoiceRecognition()
                 return
             }
-            if HUDConfigManager.shared.config.mode == "conversational" {
-                // If the panel is in actuating state (finished speaking), auto-rearm microphone
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    guard let self = self else { return }
-                    if case .actuating = self.panel.currentState {
-                        print("[HUD] Conversational mode: TTS finished speaking -> auto-re-arming voice recognition")
-                        self.startVoiceRecognition()
-                    }
-                }
-            }
+            guard HUDConfigManager.shared.config.mode == "conversational", self.inConversation else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.listenForMore() }  // the room still echoes
         }
     }
 
-    private func startVoiceRecognition() {
+    private var inConversation = false  // the last request was spoken, so the next one may be as well
+    private var followUp = 0
+    private static let followUpSeconds = 8.0
+
+    /// After an answer, listen for a while without a click. If nothing is said, the microphone goes off by itself.
+    private func listenForMore() {
+        guard inConversation, !panel.isWorking, !WorkMode.behind else { return }
+        if case .listening = panel.currentState { return }
+        if !panel.isVisible { panel.summon(animated: false) }
+        startVoiceRecognition(quietly: true)
+        followUp += 1
+        let mine = followUp
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.followUpSeconds) { [weak self] in
+            guard let self = self, self.followUp == mine, case .listening(let heard) = self.panel.currentState, heard.isEmpty else { return }
+            self.inConversation = false
+            self.panel.dismissUnlessWorking()
+        }
+    }
+
+    private func startVoiceRecognition(quietly: Bool = false) {
+        followUp += 1
+        LocalTTSManager.shared.stop()  // or it would hear itself
+        PhononVoice.shared.warm()
         let soundName = HUDConfigManager.shared.config.activationSound
-        if soundName != "None" && !soundName.isEmpty {
+        if !quietly && soundName != "None" && !soundName.isEmpty {
             NSSound(named: soundName)?.play()
         }
         panel.transitionTo(state: .listening(transcript: ""))
@@ -1920,12 +2352,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishVoiceRecognition() {
         NSSound(named: "Pop")?.play()
-        let transcript = SpeechRecognizerManager.shared.latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        SpeechRecognizerManager.shared.stopRecording()
-        if !transcript.isEmpty {
-            submitTranscript(text: transcript)
-        } else {
-            panel.dismiss(animated: true)
+        SpeechRecognizerManager.shared.finish { [weak self] heard in
+            guard let self = self else { return }
+            let transcript = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !transcript.isEmpty {
+                self.submitTranscript(text: transcript)
+            } else {
+                self.panel.dismissUnlessWorking()
+            }
         }
     }
 
@@ -1945,31 +2379,52 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Audio RMS energy gate and minimum word count sanity gate:
         // Prevent spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllables from submission
         guard SpeechRecognizerManager.shared.isValidDirective(transcript: trimmed) else {
-            print("[HUD] Dropping transcript failing sanity gate (peakRMS=\(SpeechRecognizerManager.shared.peakRMS)): '\(trimmed)'")
-            panel.dismiss(animated: true)
+            print("[HUD] Dropping transcript failing sanity gate (peakRMS=\(SpeechRecognizerManager.shared.peakRMS))")
+            panel.dismissUnlessWorking()
             return
         }
 
+        let spoken = LocalTTSManager.shared.lastSpoken
+        if Date().timeIntervalSince(spoken.at) < 30, SpeechRecognizerManager.isEcho(trimmed, of: spoken.text) {
+            print("[HUD] Ignored its own voice")
+            inConversation = false
+            return panel.dismissUnlessWorking()
+        }
+
+        lastWasTyped = false
+        inConversation = true
+        send(trimmed)
+    }
+
+    private func send(_ trimmed: String) {
         SpeechRecognizerManager.shared.expectsAnswer = false
+        WorkWindow.shared.answered()
+        commandPanel.show(notice: "")
+        commandPanel.show(answer: "")
+        if !panel.isVisible { panel.summon(animated: false) }
         panel.transitionTo(state: .thinking(message: trimmed))
 
-        BridgeIPCClient.shared.postTranscript(transcript: trimmed, isFinal: true) { [weak self] ok, spoken in
+        BridgeIPCClient.shared.postTranscript(transcript: trimmed, isFinal: true, typed: lastWasTyped) { [weak self] ok, spoken in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                let actionMsg = spoken ?? "Sent to Chat"
-                self.panel.transitionTo(state: .actuating(action: actionMsg))
+                guard ok || spoken != nil else {
+                    self.commandPanel.show(answer: "The agent did not answer. Please try again.")
+                    return self.panel.dismissUnlessWorking()
+                }
+                if case .thinking = self.panel.currentState { self.panel.transitionTo(state: .actuating(action: spoken ?? "")) }
                 if let spoken = spoken, !spoken.isEmpty {
-                    LocalTTSManager.shared.speak(spoken)
+                    if !self.panel.isWorking { self.commandPanel.show(answer: spoken) }
+                    if !self.lastWasTyped { LocalTTSManager.shared.speak(spoken) }
                     if HUDConfigManager.shared.config.mode != "conversational" {
                         let delay = max(1.5, Double(spoken.count) * 0.065)
                         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                            self?.panel.dismiss(animated: true)
+                            self?.panel.dismissUnlessBusy()
                         }
                     }
                 } else {
                     // When voice submission finishes, display brief action feedback, then smoothly fade out and dismiss (orderOut(nil) over 250ms)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                        self?.panel.dismiss(animated: true)
+                        self?.panel.dismissUnlessBusy()
                     }
                 }
             }
@@ -2147,6 +2602,10 @@ func runSelfTests() -> Int32 {
     speechManager.setSimulatedPeakRMS(0.050)
     assert(!speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: Single phantom syllable must be rejected even with high RMS")
     assert(speechManager.isValidDirective(transcript: "Open terminal"), "FAIL: Valid directive must pass sanity gate")
+    assert(speechManager.isValidDirective(transcript: "Stop."), "FAIL: Stop must pass although it is one word")
+    assert(speechManager.isShortCommand("Open Notes."), "FAIL: a short command must not wait for the full pause")
+    assert(!speechManager.isShortCommand("Open Notes and"), "FAIL: an unfinished sentence must wait")
+    assert(!speechManager.saysStop("Stop at the second shop"), "FAIL: a longer sentence is not a plain stop")
     print("✓ Test 5: SFSpeechRecognizer & AudioEngine Configuration PASSED")
 
     // Test 6: Bridge IPC Serialization
@@ -2177,7 +2636,10 @@ func runSelfTests() -> Int32 {
     assert(configMgr.config.vadSilenceThreshold == 4.0, "FAIL: vadSilenceThreshold max clamping failed")
 
     // Test speechEngine property & persistence
-    assert(configMgr.config.speechEngine == "apple_on_device" || configMgr.config.speechEngine == "gemini_live", "FAIL: speechEngine invalid initial value")
+    assert(HUDConfig.speechEngines.contains(configMgr.config.speechEngine), "FAIL: speechEngine invalid initial value")
+    let initialEngine = configMgr.config.speechEngine
+    configMgr.update { $0.speechEngine = OpenEars.engineName }
+    assert(configMgr.config.speechEngine == OpenEars.engineName, "FAIL: speechEngine failed to update to the open model")
     configMgr.update { $0.speechEngine = "gemini_live" }
     assert(configMgr.config.speechEngine == "gemini_live", "FAIL: speechEngine failed to update to gemini_live")
     configMgr.update { $0.speechEngine = "invalid_unknown_engine" }
@@ -2201,7 +2663,7 @@ func runSelfTests() -> Int32 {
     assert(postDeleteKey == nil, "FAIL: Key should be nil after deletion")
 
     // Restore mode, threshold, and speechEngine
-    configMgr.update { $0.mode = initialMode; $0.vadSilenceThreshold = 2.0; $0.speechEngine = "apple_on_device" }
+    configMgr.update { $0.mode = initialMode; $0.vadSilenceThreshold = 2.0; $0.speechEngine = initialEngine }
     print("✓ Test 7: HUDConfig Codable, Clamping & Atomic Persistence PASSED")
 
     // Test 8: Dynamic VAD Silence Threshold & SpeechRecognizerManager Binding
@@ -2252,7 +2714,7 @@ func runSelfTests() -> Int32 {
 
     // Speech Engine Card Invariants
     assert(vc.speechEngineSegmentedControl != nil, "FAIL: Speech engine segmented control missing")
-    assert(vc.speechEngineSegmentedControl.segmentCount == 2, "FAIL: Speech engine must have 2 segments")
+    assert(vc.speechEngineSegmentedControl.segmentCount == 3, "FAIL: Speech engine must have 3 segments")
     assert(vc.speechEngineSegmentedControl.label(forSegment: 0)?.contains("Apple On-Device") == true, "FAIL: Segment 0 must be Apple On-Device")
     assert(vc.speechEngineSegmentedControl.label(forSegment: 1)?.contains("Gemini Intelligence") == true, "FAIL: Segment 1 must be Gemini Intelligence")
 
@@ -2370,10 +2832,131 @@ func runSelfTests() -> Int32 {
     assert(panel.isVisible, "FAIL: Panel must be visible after summon")
     panel.dismiss(animated: false)
     assert(!panel.isVisible, "FAIL: Panel must be hidden after dismiss")
+    assert(!GlobalHotkeyManager.shared.holdsEscape, "FAIL: Escape must go back to the other apps")
+    panel.showWork("Opening Notes")
+    assert(panel.isVisible && GlobalHotkeyManager.shared.holdsEscape, "FAIL: a task must show, and Escape must stop it")
+    panel.dismissUnlessWorking()
+    assert(panel.isVisible, "FAIL: the panel must stay up during a task")
+    panel.endWork(after: 0)
+    panel.dismiss(animated: false)
+    assert(!panel.isVisible && !GlobalHotkeyManager.shared.holdsEscape, "FAIL: the panel must go away after a task")
     assert(!speechManager.isRecording, "FAIL: SpeechRecognizerManager must stop recording on dismiss")
     assert(panel.currentState == .idle, "FAIL: Panel must reset to .idle on dismiss")
     assert(!panel.submitTranscript(text: "drop me"), "FAIL: submitTranscript must drop transcripts when dismissed")
     print("✓ Test 13: Ephemeral On-Demand Summon & Dismissal Lifecycle PASSED")
+
+    // Test 14: the Second look card
+    let card = SecondLookCard.shared
+    card.show(yours: "See you on Thursday at 3 pm.", theirs: "Friday 25 December, 15:00 Planning", window: "Calendar")
+    assert(card.isVisible && !card.canBecomeKey, "FAIL: the card must show without taking the keyboard from the draft")
+    assert(card.goButton.title == "Go to Calendar" && !card.goButton.isHidden, "FAIL: the card must lead to the other window")
+    card.show(yours: "I've attached the contract.", theirs: "Nothing is attached", window: "your draft")
+    assert(card.goButton.isHidden, "FAIL: there is no other window to go to")
+    card.hide()
+    assert(!card.isVisible, "FAIL: Ignore must take the card away")
+    print("✓ Test 14: Second look card PASSED")
+
+    // Test 15: the command panel
+    let command = CommandPanel()
+    var sent: [String] = []
+    command.onSubmit = { sent.append($0) }
+    command.orderFrontRegardless()
+    assert(command.isVisible && !command.canBecomeMain && command.styleMask.contains(.nonactivatingPanel), "FAIL: it must show without bringing the app to the front")
+    let small = command.frame.height
+    command.open()
+    command.field.stringValue = "  open Notes "
+    _ = command.control(command.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+    assert(sent == ["open Notes"] && command.field.stringValue.isEmpty, "FAIL: Return must send what was typed")
+    assert(!command.isKeyWindow && command.isVisible, "FAIL: the keyboard must go back to the other app")
+    command.show(state: .actuating(action: "Opening Notes"), working: true)
+    assert(command.message.stringValue == "Opening Notes" && !command.stopButton.isHidden && command.frame.height > small, "FAIL: the step and Stop must show")
+    command.show(question: "I'm about to press Send. Shall I?")
+    assert(!command.yesButton.isHidden && !command.noButton.isHidden, "FAIL: a question needs Yes and No")
+    command.yesButton.performClick(nil)
+    assert(sent.last == "Yes" && command.yesButton.isHidden, "FAIL: Yes must be sent once")
+    command.show(question: "Which file do you mean?")
+    assert(command.yesButton.isHidden, "FAIL: this question can't be answered with yes")
+    command.show(answer: "Done.")
+    command.show(state: .idle, working: false)
+    assert(command.message.stringValue == "Done." && command.stopButton.isHidden, "FAIL: the answer must stay, and Stop must go")
+    let hidden = HUDPanel()
+    hidden.isDrawn = false
+    hidden.showWork("Opening Notes")
+    assert(hidden.isVisible && !NSApp.orderedWindows.contains(hidden), "FAIL: only one panel may be drawn")
+    hidden.endWork(after: 0)
+    hidden.dismiss(animated: true)
+    assert(!hidden.isVisible && !GlobalHotkeyManager.shared.holdsEscape, "FAIL: Escape must go back to the other apps")
+    var closed = 0
+    command.onClose = { closed += 1; command.orderOut(nil) }
+    command.contentView?.layoutSubtreeIfNeeded()
+    assert(!command.closeButton.isHidden && command.closeButton.frame.width > 10, "FAIL: the panel must have a button that closes it")
+    command.closeButton.performClick(nil)
+    assert(closed == 1 && !command.isVisible, "FAIL: the close button must close the panel")
+    let bar = HUDStatusItem()
+    bar.setup(panel: nil)
+    for open in [true, false] {
+        bar.panelIsOpen = { open }
+        bar.updateContextMenu()
+        let titles = bar.contextMenu?.items.map { $0.title } ?? []
+        let look = bar.contextMenu?.item(withTitle: "Second Look")
+        assert(look?.state == .off && look?.submenu?.items.first?.state == .on, "FAIL: Second look must be in the menu, and off until an app is ticked")
+        assert(Array(titles.prefix(2)) == [open ? "Close Panel" : "Open Panel", "Quit Mac Agent"], "FAIL: closing must come first in the menu")
+        let wasBehind = UserDefaults.standard.bool(forKey: "WorkBehind")
+        for behind in [true, false] {
+            UserDefaults.standard.set(behind, forKey: "WorkBehind")
+            bar.updateContextMenu()
+            let marked = bar.contextMenu?.items.filter { $0.title.hasPrefix("Work in") && $0.state == .on }.map { $0.title } ?? []
+            assert(marked == [behind ? "Work in the Background" : "Work in Front of Me"], "FAIL: the menu must show where it works")
+        }
+        UserDefaults.standard.set(true, forKey: "WorkBehind")
+        let work = WorkWindow.shared
+        work.work("Pressing New Note", app: "Notes", window: "Shopping")
+        assert(work.isVisible && !work.canBecomeKey, "FAIL: the small window must show, and not take the keyboard")
+        var said: [String] = []
+        work.onAnswer = { said.append($0) }
+        work.orderOut(nil)
+        work.ask("I'm about to press Send. Shall I?")
+        assert(work.isVisible && !work.yesButton.isHidden && !work.noButton.isHidden, "FAIL: a question must show in the small window, with Yes and No")
+        work.noButton.performClick(nil)
+        assert(said == ["No"] && work.yesButton.isHidden, "FAIL: No must be sent once")
+        work.orderOut(nil)
+        work.work("Click Allow in Chrome", app: "", window: "", needs: "Chrome")
+        assert(work.isVisible && work.showButton.title == "Show Chrome" && !work.showButton.isHidden, "FAIL: when a click is needed, it must be one click to get there")
+        work.orderOut(nil)
+        work.end("Done.")
+        assert(work.isVisible, "FAIL: the result must show when the work was in the background")
+        work.orderOut(nil)
+        UserDefaults.standard.set(wasBehind, forKey: "WorkBehind")
+        assert(FrontKeeper.isPersons(sinceClick: 0.2, sinceModifier: 60) && FrontKeeper.isPersons(sinceClick: 60, sinceModifier: 0.3) && !FrontKeeper.isPersons(sinceClick: 60, sinceModifier: 60),
+               "FAIL: only a click or a shortcut is the person's own switch")
+    }
+    if let item = bar.statusItem { NSStatusBar.system.removeStatusItem(item) }
+    print("✓ Test 15: Command panel PASSED")
+
+    // Test 16: when to send what was said
+    speechManager.setSimulatedPeakRMS(0.2)
+    speechManager.vadSilenceThreshold = 2.0
+    assert(speechManager.isValidDirective(transcript: "Hi.") && !speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: a greeting is a request, a stray word is not")
+    assert(speechManager.pause(after: "Hi.") == 0.5 && speechManager.pause(after: "How are you?") == 0.8 && speechManager.pause(after: "Write a note about the trip.") == 1.2, "FAIL: what is complete must be sent soon")
+    assert(speechManager.pause(after: "Open Notes and write.") == 2.0 && speechManager.pause(after: "Find me a train from Mysuru to") == 2.0, "FAIL: what goes on must not be cut off")
+    assert(speechManager.isTimeToSend("Hi.", silentFor: 0.5, unchangedFor: 0.4) && !speechManager.isTimeToSend("Hi.", silentFor: 0.2, unchangedFor: 0.4), "FAIL: it must wait until it is quiet")
+    assert(speechManager.isTimeToSend("Hi.", silentFor: 0, unchangedFor: 0.8), "FAIL: noise must not keep it waiting for ever")
+    assert(SpeechRecognizerManager.isEcho("What can I do for you?", of: "Hi! What can I do for you?") && !SpeechRecognizerManager.isEcho("Open Notes for me", of: "Hi! What can I do for you?"), "FAIL: its own voice is not a request")
+    print("✓ Test 16: When to send PASSED")
+
+    // Test 17: the agent's cursor
+    let cursor = AgentCursor.shared
+    assert(AgentCursor.corner(x: 100, y: 200, height: 1000) == NSPoint(x: 80, y: 756), "FAIL: the tip must be on the point")
+    cursor.go(x: 100, y: 200, seconds: 0.1)
+    assert(cursor.isVisible && cursor.ignoresMouseEvents && !cursor.canBecomeKey, "FAIL: the cursor must show and stay out of the way")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+    if let height = NSScreen.screens.first?.frame.height {
+        let there = AgentCursor.corner(x: 100, y: 200, height: height)
+        assert(abs(cursor.frame.minX - there.x) < 2 && abs(cursor.frame.minY - there.y) < 2, "FAIL: the cursor must arrive")
+    }
+    cursor.hide()
+    assert(!cursor.isVisible, "FAIL: the cursor must go away")
+    print("✓ Test 17: Agent cursor PASSED")
 
     print("==================================================")
     print(" ALL HUD INVARIANTS AND TESTS PASSED (0 ERRORS)")
@@ -2416,12 +2999,33 @@ func runDemoSequence(panel: HUDPanel) {
 @main
 struct AntigravityHUDMain {
     static func main() {
+        setvbuf(stdout, nil, _IOLBF, 0)  // each line at once, also when bin/start sends them to a file
         let args = CommandLine.arguments
+
+        if let at = args.firstIndex(of: "--pictures"), at + 1 < args.count {
+            _ = NSApplication.shared
+            return CommandPanel.savePictures(to: URL(fileURLWithPath: args[at + 1]))
+        }
+        if let at = args.firstIndex(of: "--icon"), at + 1 < args.count {
+            _ = NSApplication.shared
+            return CommandPanel.saveIcon(to: URL(fileURLWithPath: args[at + 1]))
+        }
 
         if args.contains("--test") {
             let code = runSelfTests()
             exit(code)
         }
+
+        if AgentProcess.needed, let id = Bundle.main.bundleIdentifier,
+           let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0 != .current }), let place = other.bundleURL {
+            // Already open, perhaps as another copy of the app: show that one's panel instead
+            let done = DispatchSemaphore(value: 0)
+            NSWorkspace.shared.openApplication(at: place, configuration: .init()) { _, _ in done.signal() }
+            _ = done.wait(timeout: .now() + 5)
+            return
+        }
+        AgentProcess.log()
+        AgentProcess.prepareEnvironment()
 
         let app = NSApplication.shared
         let delegate = AppDelegate()

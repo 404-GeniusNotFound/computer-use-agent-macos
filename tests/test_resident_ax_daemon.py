@@ -354,7 +354,7 @@ class TestMCPServerDaemonIntegration(unittest.TestCase):
     def test_17_mcp_inspect_ui_routes_to_resident_daemon(self):
         """Assert antigravity_inspect_ui executes through daemon and returns formatted marks."""
         res = handle_tool_call("antigravity_inspect_ui", {
-            "app_name": "Google Chrome",
+            "app_name": "Finder",  # it is always open, and an app that isn't open is not replaced by another one
             "mode": "accessibility"
         })
         self.assertIn("content", res)

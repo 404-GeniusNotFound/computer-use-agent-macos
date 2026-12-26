@@ -15,9 +15,11 @@ Key Architectural Invariants:
 """
 
 import os
+import re
 import sys
 import time
 import math
+import itertools
 import json
 import signal
 import socket
@@ -128,6 +130,8 @@ try:
     _ax.AXUIElementCopyActionNames.restype = c_int32
     _ax.AXUIElementCopyActionNames.argtypes = [c_void_p, POINTER(c_void_p)]
 
+    _ax.AXUIElementSetMessagingTimeout.restype = c_int32
+    _ax.AXUIElementSetMessagingTimeout.argtypes = [c_void_p, ctypes.c_float]
     _ax.AXUIElementPerformAction.restype = c_int32
     _ax.AXUIElementPerformAction.argtypes = [c_void_p, c_void_p]
 
@@ -146,6 +150,14 @@ try:
 
     _cg.CGEventPostToPid.restype = None
     _cg.CGEventPostToPid.argtypes = [c_int, c_void_p]
+    _cg.CGEventCreateKeyboardEvent.restype = c_void_p
+    _cg.CGEventCreateKeyboardEvent.argtypes = [c_void_p, ctypes.c_uint16, c_bool]
+    _cg.CGEventKeyboardSetUnicodeString.restype = None
+    _cg.CGEventKeyboardSetUnicodeString.argtypes = [c_void_p, ctypes.c_ulong, c_void_p]
+    _cg.CGEventSetFlags.restype = None
+    _cg.CGEventSetFlags.argtypes = [c_void_p, ctypes.c_uint64]
+    _cf.CFEqual.restype = c_bool
+    _cf.CFEqual.argtypes = [c_void_p, c_void_p]
 
     _cg.CGEventSetIntegerValueField.restype = None
     _cg.CGEventSetIntegerValueField.argtypes = [c_void_p, c_uint32, c_int64]
@@ -211,6 +223,7 @@ kCGMouseEventClickState = 1
 
 # Standard Accessibility Action & Attribute Constants
 kAXPressAction = 'AXPress'
+kAXErrorCannotComplete = -25204  # no answer in time
 kAXConfirmAction = 'AXConfirm'
 kAXCancelAction = 'AXCancel'
 kAXShowMenuAction = 'AXShowMenu'
@@ -223,12 +236,13 @@ kAXMainAttribute = 'AXMain'
 
 # Pre-interned CFStrings for zero runtime allocations
 _INTERNED_NAMES = [
-    'AXRole', 'AXSubrole', 'AXTitle', 'AXDescription', 'AXValue', 'AXHelp',
-    'AXChildren', 'AXWindows', 'AXFocusedWindow', 'AXMainWindow',
+    'AXRole', 'AXSubrole', 'AXTitle', 'AXDescription', 'AXValue', 'AXHelp', 'AXIdentifier',
+    'AXChildren', 'AXWindows', 'AXFocusedWindow', 'AXMainWindow', 'AXWindow', 'AXFocusedUIElement',
     'AXPosition', 'AXSize', 'AXEnabled', 'AXFocused',
     'AXPress', 'AXConfirm', 'AXCancel', 'AXShowMenu', 'AXPick',
     'AXIncrement', 'AXDecrement',
-    'AXFrontmost', 'AXRaise', 'AXMain'
+    'AXFrontmost', 'AXRaise', 'AXMain',
+    'AXMenuBar', 'AXMenuItemCmdChar', 'AXMenuItemCmdModifiers', 'AXMenuItemMarkChar'
 ]
 
 _INTERNED_CFSTRS: Dict[str, Any] = {}
@@ -250,6 +264,35 @@ if _HAS_NATIVE:
     except Exception:
         _kCFBooleanTrue = None
 
+
+
+KEY_CODES = {"Enter": 36, "Tab": 48, "Escape": 53, "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126}
+WRITTEN_IN = {'AXTextField', 'AXTextArea', 'AXComboBox'}
+DRAWN_IN = {'AXSplitGroup', 'AXGroup', 'AXLayoutArea', 'AXUnknown', 'AXScrollArea'}  # an app that draws its own text names only what is around it
+
+
+def program_of(pid: int) -> str:
+    """The path of the program that runs under this number, or ''."""
+    if not pid or sys.platform != "darwin":
+        return ""
+    path = ctypes.create_string_buffer(4096)
+    return path.value.decode("utf-8", "replace") if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(int(pid), path, len(path)) > 0 else ""
+
+
+def app_of(program: str) -> str:
+    """The name of the app that a program belongs to."""
+    found = re.search(r"/([^/]+)\.app/Contents/", program)
+    return found[1] if found else os.path.basename(program)
+
+
+def can_be_typed(text: str) -> bool:
+    """Short text of plain characters. Return, Tab, Escape and the like are keys that do something, and never part of it."""
+    return 0 < len(text) <= 80 and text.isprintable()
+
+
+SETTINGS_SIDEBAR = {'com.apple.settings.sidebar.collectionView', 'com.apple.settings.applicationSearch.collectionView'}  # the pages, and what a search finds
+SETTINGS_PAGES = 'com.apple.systempreferences.general.'  # buttons under General that open a page, such as About
+FIELD_ROLES = {'AXTextField', 'AXSearchField', 'AXComboBox'}
 INTERACTIVE_ROLES = {
     'AXButton', 'AXTextField', 'AXMenuItem', 'AXPopUpButton', 'AXCell',
     'AXLink', 'AXTab', 'AXCheckBox', 'AXRadioButton', 'AXComboBox',
@@ -332,6 +375,8 @@ class AXDaemon:
         # RAM Cache for indexed marks: mark_id -> {ref, pid, bounds, center, role, title, ...}
         self._mark_cache: Dict[int, Dict[str, Any]] = {}
         self._cache_lock = threading.Lock()
+        self._own_socket = None  # its number, to tell it from one that another daemon has put in its place
+        self._pids: Dict[str, Tuple[int, str]] = {}  # with the program, to notice when the number belongs to another one
         self._last_index_time: float = 0.0
         self._last_app_name: str = ""
         self._last_pid: int = 0
@@ -372,12 +417,28 @@ class AXDaemon:
         """Resolve PID for application by name."""
         if not app_name:
             return 0
-        try:
-            out = subprocess.check_output(['pgrep', '-i', app_name]).decode().strip()
-            lines = [int(line) for line in out.splitlines() if line]
-            return lines[0] if lines else 0
-        except Exception:
-            return 0
+        known, program = self._pids.get(app_name, (0, ""))
+        if known:
+            if program and program_of(known) == program:  # macOS gives the number of a closed app to another one some time later
+                return known
+            del self._pids[app_name]
+        # The program inside the app comes first. The name alone also fits helpers, such as CalendarAgent for Calendar.
+        exact = re.escape(app_name)
+        inside = f'/{exact}\\.app/Contents/MacOS/'
+        for search in (['-f', inside], ['-ix', exact], ['-i', exact]):
+            try:
+                found = subprocess.run(['pgrep', *search], capture_output=True, text=True, timeout=2).stdout.split()
+                if found and search[0] == '-f':  # it also finds commands that only mention the app, so look at the program itself
+                    listed = subprocess.run(['ps', '-o', 'pid=,comm=', '-p', ','.join(found)], capture_output=True, text=True, timeout=2).stdout
+                    found = [line.split()[0] for line in listed.splitlines() if re.search(inside, line)]
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if search[0] == '-i':  # a part of a name must be a word of the app's name: Visual Studio Code for Code, and not Xcode
+                found = [one for one in found if re.search(rf"(?<!\w){exact}(?!\w)", app_of(program_of(int(one))), re.I)]
+            if found:
+                self._pids[app_name] = int(found[0]), program_of(int(found[0]))
+                return int(found[0])
+        return 0
 
     def resolve_target_window(self, app_name: Optional[str] = None, pid: Optional[int] = None) -> Tuple[int, str, Any, Any, str, List[float]]:
         """
@@ -390,11 +451,12 @@ class AXDaemon:
         if not target_pid and target_name:
             target_pid = self.get_pid_for_name(target_name)
 
+            if not target_pid and not self.mock:
+                return (0, target_name, None, None, "", [0, 0, 0, 0])  # never the app in front instead: it may be a private one
+
         if not target_pid:
-            front_pid, front_name = self.get_frontmost_app_info()
-            target_pid = front_pid
-            if not target_name:
-                target_name = front_name
+            target_pid, front_name = self.get_frontmost_app_info()
+            target_name = target_name or front_name
 
         if not target_pid or self.mock:
             return (target_pid or 1234, target_name or "MockApp", None, None, "Mock Window", [0, 0, 1024, 768])
@@ -404,9 +466,13 @@ class AXDaemon:
             return (target_pid, target_name, None, None, "", [0, 0, 0, 0])
 
         target_window = None
-        # Step 1: Try AXFocusedWindow
+        # Step 1: Try AXFocusedWindow. An app that is asleep or hangs would hold up every question for 6 seconds, so ask once and briefly.
+        _ax.AXUIElementSetMessagingTimeout(app_elem, ctypes.c_float(2.0))
         win_ref = c_void_p()
-        if _ax.AXUIElementCopyAttributeValue(app_elem, _INTERNED_CFSTRS['AXFocusedWindow'], byref(win_ref)) == 0 and win_ref.value:
+        err = _ax.AXUIElementCopyAttributeValue(app_elem, _INTERNED_CFSTRS['AXFocusedWindow'], byref(win_ref))
+        if err == kAXErrorCannotComplete:
+            return (target_pid, target_name, None, None, "", [0, 0, 0, 0])
+        if err == 0 and win_ref.value:
             target_window = win_ref.value
         # Step 2: Try AXMainWindow
         if not target_window:
@@ -534,7 +600,9 @@ class AXDaemon:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return {
                 "ok": False,
-                "error": f"Failed to resolve target process for app='{app_name}' or pid='{pid}'",
+                "error": f"{app_name or 'The app'} is not open." if not target_pid
+                         else f"{resolved_name} did not answer in time. It may be busy or asleep.",
+                "silent": bool(target_pid or app_name),
                 "elapsed_ms": round(elapsed_ms, 3),
                 "marks": []
             }
@@ -546,9 +614,18 @@ class AXDaemon:
         marks_result: List[Dict[str, Any]] = []
         new_cache: Dict[int, Dict[str, Any]] = {}
 
-        def traverse_node(elem, depth: int):
-            if depth > max_depth or len(marks_result) >= max_elements or not elem:
+        numbers = itertools.count(1)
+        looked_at = itertools.count(1)
+        until = time.perf_counter() + 1.5
+
+        def full():
+            """In a long list the search field often comes after everything else, so the rest is still looked through for fields, for a while."""
+            return len(marks_result) >= max_elements + 5 or len(marks_result) >= max_elements and (next(looked_at) > 1500 or time.perf_counter() > until)
+
+        def traverse_node(elem, depth: int, sidebar: bool = False):
+            if depth > max_depth or not elem or full():
                 return
+            wrapper, began = None, len(marks_result)
 
             vals_ref = c_void_p()
             err = _ax.AXUIElementCopyMultipleAttributeValues(elem, _BATCH_ATTR_CFARRAY, 0, byref(vals_ref))
@@ -577,8 +654,22 @@ class AXDaemon:
                     label = title or desc or val_str or subrole
                     is_interactive = (role in INTERACTIVE_ROLES) or bool(label)
 
+                    if role == 'AXOutline' and self._identifier(elem) in SETTINGS_SIDEBAR:
+                        sidebar = True
+                    if len(marks_result) >= max_elements and role not in FIELD_ROLES:
+                        is_interactive = False
+                    if sidebar and role == 'AXButton' and label != subrole:
+                        role = 'AXRow'  # it opens a page and changes nothing, as the rows did before macOS 27
+                        if 'apple' in label.rpartition(', ')[2].casefold() and '→' not in label:
+                            label = label.rpartition(', ')[2]  # without the person's name, which is in front of it
+                            val_str = ''
+                    elif role == 'AXButton' and resolved_name == 'System Settings' and self._identifier(elem).startswith(SETTINGS_PAGES):
+                        role = 'AXRow'
+
                     if bw > 2.0 and bh > 2.0 and is_interactive:
-                        mid = len(marks_result) + 1
+                        mid = next(numbers)
+                        if role in ('AXRow', 'AXCell') and not (title or desc or val_str):
+                            wrapper = mid
                         mark_tag = f"[{mid}]"
                         center_pt = [round(bx + bw / 2.0, 1), round(by + bh / 2.0, 1)]
 
@@ -614,17 +705,19 @@ class AXDaemon:
                     _cf.CFRelease(vals_ref.value)
 
             # Recurse children safely keeping parent children_ref retained during iteration
-            if depth < max_depth and len(marks_result) < max_elements:
+            if depth < max_depth and not full():
                 ch_ref = c_void_p()
                 if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS['AXChildren'], byref(ch_ref)) == 0 and ch_ref.value:
                     child_count = _cf.CFArrayGetCount(ch_ref.value)
                     for c_idx in range(child_count):
-                        if len(marks_result) >= max_elements:
+                        if full():
                             break
                         child = _cf.CFArrayGetValueAtIndex(ch_ref.value, c_idx)
                         if child:
-                            traverse_node(child, depth + 1)
+                            traverse_node(child, depth + 1, sidebar)
                     _cf.CFRelease(ch_ref.value)
+            if wrapper:
+                self._name_or_drop(marks_result, new_cache, began)
 
         try:
             traverse_node(root, 0)
@@ -645,12 +738,40 @@ class AXDaemon:
             "ok": True,
             "pid": target_pid,
             "app_name": resolved_name,
+            "program": app_of(program_of(target_pid)),
             "window_title": win_title,
             "bounds": win_bounds,
             "marks": marks_result,
             "count": len(marks_result),
             "elapsed_ms": round(elapsed_ms, 3)
         }
+
+    @staticmethod
+    def _identifier(elem) -> str:
+        """The name that the app's maker gave an element. It is the same in every language."""
+        found = c_void_p()
+        if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS['AXIdentifier'], byref(found)) != 0 or not found.value:
+            return ""
+        try:
+            return _cf_to_str(found.value)
+        finally:
+            _cf.CFRelease(found.value)
+
+    @staticmethod
+    def _name_or_drop(marks: List[Dict[str, Any]], cache: Dict[int, Dict[str, Any]], at: int):
+        """A row or cell without a name of its own only takes the place of something useful in a long list, when what is inside is listed too.
+        A row that has to be pressed itself gets the name of what is inside."""
+        wrapper, inside = marks[at], marks[at + 1:]
+        named = next((m for m in inside if m["title"] and m["title"] != m["subrole"]), None)
+        if inside and (wrapper["role"] == 'AXCell' or named and kAXPressAction in named["actions"]):
+            gone = cache.pop(wrapper["mark_id"], None)
+            if gone and gone.get("ref") and _HAS_NATIVE:
+                _cf.CFRelease(gone["ref"])
+            del marks[at]
+        elif named:
+            wrapper["title"] = named["title"]
+            if wrapper["mark_id"] in cache:
+                cache[wrapper["mark_id"]]["title"] = named["title"]
 
     def _get_actions_for_elem(self, elem) -> List[str]:
         """Extract supported actions from an AXUIElementRef."""
@@ -857,7 +978,8 @@ class AXDaemon:
         x: Optional[float] = None,
         y: Optional[float] = None,
         fallback_to_pid_click: bool = True,
-        button: str = 'left'
+        button: str = 'left',
+        stay_behind: bool = False
     ) -> Dict[str, Any]:
         """
         Instant cursorless actuation (<1ms invariant).
@@ -889,8 +1011,9 @@ class AXDaemon:
                 bounds = mark_info["bounds"]
                 center = mark_info["center"]
 
-                # Ensure target application is raised and frontmost before input dispatch
-                self.ensure_app_frontmost(app_name=app_name or mark_info.get("app_name"), pid=target_pid)
+                # Ensure target application is raised and frontmost before input dispatch, unless someone is using another one
+                if not stay_behind:
+                    self.ensure_app_frontmost(app_name=app_name or mark_info.get("app_name"), pid=target_pid)
 
                 # Mock mode fast path
                 if self.mock:
@@ -929,7 +1052,8 @@ class AXDaemon:
                         displacement = 0.0
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-                    if err == 0:
+                    # Without an answer in time, the press may still have been made, as when it opens a dialog. A click on top could press twice.
+                    if err in (0, kAXErrorCannotComplete):
                         return {
                             "ok": True,
                             "method": "ax_press",
@@ -945,6 +1069,8 @@ class AXDaemon:
 
                 # Fallback to process-targeted CGEventPostToPid
                 if fallback_to_pid_click and target_pid:
+                    if stay_behind:  # a click, unlike a press, needs the window in front
+                        self.ensure_app_frontmost(app_name=app_name or mark_info.get("app_name"), pid=target_pid)
                     click_res = self.post_pid_click(target_pid, center[0], center[1], button=button)
                     click_res["mark_id"] = int_mark_id
                     click_res["mark"] = f"[{int_mark_id}]"
@@ -953,7 +1079,7 @@ class AXDaemon:
 
         # Path 2: Actuate by direct (x, y) coordinates & pid
         if x is not None and y is not None:
-            target_pid = pid or self._last_pid or self.get_frontmost_app_info()[0]
+            target_pid = pid or (self.get_pid_for_name(app_name) if app_name and not self.mock else self._last_pid or self.get_frontmost_app_info()[0])
             if target_pid:
                 self.ensure_app_frontmost(app_name=app_name, pid=target_pid)
             if target_pid:
@@ -967,7 +1093,7 @@ class AXDaemon:
                 for mid, info in self._mark_cache.items():
                     r_match = (not role) or (info.get("role", "").lower() == role.lower())
                     t_match = (not q_low) or (q_low in info.get("title", "").lower())
-                    if r_match and t_match:
+                    if r_match and t_match and (not app_name or self.mock or info.get("app_name", "").lower() == app_name.lower()):
                         match_mark = mid
                         break
 
@@ -981,6 +1107,137 @@ class AXDaemon:
             "cursor_displacement_px": 0.0,
             "elapsed_ms": round(elapsed_ms, 3)
         }
+
+    def window_titles(self, app_name: Optional[str] = None) -> Dict[str, Any]:
+        """The titles of all windows of an app, also of those behind others."""
+        target_pid = self.get_pid_for_name(app_name or "")
+        if self.mock or not target_pid:
+            return {"ok": True, "titles": []}
+        app_elem, windows, titles = _ax.AXUIElementCreateApplication(target_pid), c_void_p(), []
+        _ax.AXUIElementSetMessagingTimeout(app_elem, ctypes.c_float(2.0))
+        err = _ax.AXUIElementCopyAttributeValue(app_elem, _INTERNED_CFSTRS['AXWindows'], byref(windows))
+        if err == 0 and windows.value:
+            for n in range(_cf.CFArrayGetCount(windows.value)):
+                title = c_void_p()
+                if _ax.AXUIElementCopyAttributeValue(_cf.CFArrayGetValueAtIndex(windows.value, n), _INTERNED_CFSTRS['AXTitle'], byref(title)) == 0 and title.value:
+                    titles.append(_cf_to_str(title.value))
+                    _cf.CFRelease(title.value)
+            _cf.CFRelease(windows.value)
+        _cf.CFRelease(app_elem)
+        return {"ok": err == 0, "titles": titles}
+
+    def new_document(self, app_name: Optional[str] = None, pid: Optional[int] = None) -> Dict[str, Any]:
+        """Choose the menu item whose shortcut is Command+N. The menu does not open, and the app stays where it is.
+        Sending the keys instead was tried: TextEdit did not react to them behind another app, and each try cost seconds."""
+        if self.mock:
+            return {"ok": True}
+        target_pid = pid or self.get_pid_for_name(app_name or "")
+        if not target_pid:
+            return {"ok": False, "error": f"{app_name} is not open"}
+
+        def read(elem, name):
+            """An attribute, owned by the caller, or None."""
+            found = c_void_p()
+            return found.value if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS[name], byref(found)) == 0 else None
+
+        def children(elem):
+            """The parts of an element. They are kept until this call is over."""
+            array = read(elem, 'AXChildren')
+            if not array:
+                return []
+            owned.append(array)
+            return [_cf.CFArrayGetValueAtIndex(array, n) for n in range(_cf.CFArrayGetCount(array))]
+
+        def shortcut(item):
+            letter, keys, number = read(item, 'AXMenuItemCmdChar'), read(item, 'AXMenuItemCmdModifiers'), ctypes.c_int(-1)
+            text = _cf_to_str(letter)
+            if keys:
+                _cf.CFNumberGetValue(c_void_p(keys), 9, byref(number))  # 9 is a C int, and 0 means Command alone
+            for value in (letter, keys):
+                if value:
+                    _cf.CFRelease(value)
+            return text.upper(), number.value
+
+        app_elem = _ax.AXUIElementCreateApplication(target_pid)
+        owned: List[Any] = [app_elem]
+        try:
+            _ax.AXUIElementSetMessagingTimeout(app_elem, ctypes.c_float(2.0))
+            bar = read(app_elem, 'AXMenuBar')
+            if not bar:
+                return {"ok": False, "error": f"{app_name} has no menu that can be read"}
+            owned.append(bar)
+            for title in children(bar)[1:]:  # the first is the Apple menu
+                for menu in children(title):
+                    for item in children(menu):
+                        if shortcut(item) == ("N", 0):
+                            err = _ax.AXUIElementPerformAction(item, _INTERNED_CFSTRS['AXPress'])
+                            ok = err in (0, kAXErrorCannotComplete)
+                            return {"ok": ok, "error": None if ok else f"The menu item did not react ({err})"}
+            return {"ok": False, "error": f"{app_name} has no menu item for something new"}
+        finally:
+            for value in reversed(owned):
+                if value:
+                    _cf.CFRelease(value)
+
+    def menu(self, app_name: Optional[str] = None, path: Optional[List[str]] = None, press: bool = True) -> Dict[str, Any]:
+        """Read an app's own menu bar, or choose an item in it, without opening the menu or bringing the app to the front.
+        An item that has a submenu is not pressed. Its items are returned instead."""
+        path = [str(part) for part in path or []]
+        if self.mock:
+            return {"ok": True, "pressed": bool(path) and press, "items": []}
+        target_pid = self.get_pid_for_name(app_name or "")
+        if not target_pid:
+            return {"ok": False, "error": f"{app_name} is not open"}
+        app_elem = _ax.AXUIElementCreateApplication(target_pid)
+        owned: List[Any] = [app_elem]
+
+        def read(elem, name):
+            """An attribute, kept until this call is over, or None."""
+            found = c_void_p()
+            if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS[name], byref(found)) != 0 or not found.value:
+                return None
+            owned.append(found.value)
+            return found.value
+
+        def children(elem):
+            array = read(elem, 'AXChildren')
+            return [_cf.CFArrayGetValueAtIndex(array, n) for n in range(_cf.CFArrayGetCount(array))] if array else []
+
+        def inside(elem):
+            """The items of the menu that belongs to this title or item."""
+            return [(_cf_to_str(read(item, 'AXTitle')).strip(), item) for menu in children(elem) for item in children(menu)]
+
+        def same(one, other):
+            one, other = (" ".join(text.replace("...", "").replace("\u2026", "").split()).casefold() for text in (one, other))
+            return one == other
+
+        def listed(items, start):
+            return [{"path": [*start, title], "checked": bool(_cf_to_str(read(item, 'AXMenuItemMarkChar')).strip()), "more": bool(children(item))}
+                    for title, item in items if title]
+
+        try:
+            _ax.AXUIElementSetMessagingTimeout(app_elem, ctypes.c_float(2.0))
+            bar = read(app_elem, 'AXMenuBar')
+            if not bar:
+                return {"ok": False, "error": f"{app_name} has no menu that can be read"}
+            here = [(_cf_to_str(read(title, 'AXTitle')).strip(), title) for title in children(bar)[1:]]  # the first is the Apple menu
+            if not path:
+                return {"ok": True, "pressed": False, "items": [one for title, elem in here for one in listed(inside(elem), [title])]}
+            chosen = None
+            for depth, wanted in enumerate(path):
+                chosen = next((elem for title, elem in here if same(title, wanted)), None)
+                if not chosen:
+                    where = " > ".join(path[:depth]) or "the menu bar"
+                    return {"ok": False, "error": f"There is no '{wanted}' in {where}. There is: {', '.join(title for title, _ in here if title)[:600]}"}
+                here = inside(chosen)
+            if here or not press:
+                return {"ok": True, "pressed": False, "items": listed(here, path)}
+            err = _ax.AXUIElementPerformAction(chosen, _INTERNED_CFSTRS['AXPress'])
+            ok = err in (0, kAXErrorCannotComplete)
+            return {"ok": ok, "pressed": ok, "items": [], "error": None if ok else f"The menu item did not react ({err})"}
+        finally:
+            for value in reversed(owned):
+                _cf.CFRelease(value)
 
     def set_element_value(self, mark_id: Any, value: str, attribute: str = "AXValue") -> Dict[str, Any]:
         """Set attribute value on cached element."""
@@ -1017,9 +1274,20 @@ class AXDaemon:
             attr_cf = _cf.CFStringCreateWithCString(None, attribute.encode('utf-8'), 0x08000100)
             own_attr = True
 
+        commits = attribute == 'AXValue' and mark_info.get("role") == 'AXTextField' and mark_info.get("subrole") not in ('AXSearchField', 'AXSecureTextField')
+        if commits:  # many apps only take a value over when the cursor leaves its field, and it can't leave where it never was
+            _ax.AXUIElementSetAttributeValue(elem_ref, _INTERNED_CFSTRS['AXFocused'], _kCFBooleanTrue)
+        searches = attribute == 'AXValue' and mark_info.get("subrole") == 'AXSearchField' and can_be_typed(value)
+        before = self._texts_around(elem_ref) if searches else None
         val_cf = _cf.CFStringCreateWithCString(None, value.encode('utf-8'), 0x08000100)
         try:
             err = _ax.AXUIElementSetAttributeValue(elem_ref, attr_cf, val_cf)
+            if err == 0 and before:
+                time.sleep(0.5)
+                if self._texts_around(elem_ref) == before and not self._type_keys(elem_ref, mark_info["pid"], value):
+                    _ax.AXUIElementSetAttributeValue(elem_ref, attr_cf, val_cf)  # as it was without the keys
+            if err == 0 and commits:
+                self._leave_field(int_mid)
         finally:
             _cf.CFRelease(val_cf)
             if own_attr:
@@ -1035,6 +1303,142 @@ class AXDaemon:
             "elapsed_ms": round(elapsed_ms, 3),
             "error": None if err == 0 else f"AXUIElementSetAttributeValue failed ({err})"
         }
+
+    def _leave_field(self, mark_id: int):
+        """Put the cursor of that app into the next field, as Tab does, so that the app takes over what was written. Without another field it stays."""
+        with self._cache_lock:
+            pid = self._mark_cache[mark_id]["pid"]
+            fields = [m for m in self._mark_cache.values() if m["role"] == 'AXTextField' and m.get("subrole") != 'AXSecureTextField' and m["pid"] == pid]
+        place = next((n for n, m in enumerate(fields) if m["mark_id"] == mark_id), None)
+        if place is None or len(fields) < 2:
+            return
+        time.sleep(0.05)
+        _ax.AXUIElementSetAttributeValue(fields[(place + 1) % len(fields)]["ref"], _INTERNED_CFSTRS['AXFocused'], _kCFBooleanTrue)
+
+    def type_where_cursor_is(self, app_name: str, items: List[Dict[str, str]]) -> Dict[str, Any]:
+        """Keys for one app alone, for a place that it draws itself and doesn't list, such as a formula in Grapher. The app stays behind.
+        In a list or on a button a key is a shortcut, so nothing is sent while the cursor is there, nor into a password field."""
+        if self.mock:
+            return {"ok": True, "place": "MockField"}
+        pid = self.get_pid_for_name(app_name or "")
+        if not pid:
+            return {"ok": False, "error": f"{app_name} is not open"}
+        app, place = _ax.AXUIElementCreateApplication(pid), ""
+
+        def where():
+            focused = self._read(app, 'AXFocusedUIElement')
+            if not focused:
+                return ""
+            try:
+                names = []
+                for name in ('AXRole', 'AXSubrole'):
+                    value = self._read(focused, name)
+                    names.append(_cf_to_str(value) if value else "")
+                    if value:
+                        _cf.CFRelease(value)
+                return "secret" if "Secure" in names[1] else names[0]
+            finally:
+                _cf.CFRelease(focused)
+
+        def send(code, units=None):
+            for down in (True, False):
+                event = _cg.CGEventCreateKeyboardEvent(None, code, down)
+                _cg.CGEventSetFlags(event, 0)  # the person may be holding Command in another app right now
+                if units:
+                    _cg.CGEventKeyboardSetUnicodeString(event, len(units) // 2, units)
+                _cg.CGEventPostToPid(pid, event)
+                _cf.CFRelease(event)
+            time.sleep(0.02)
+
+        try:
+            _ax.AXUIElementSetMessagingTimeout(app, ctypes.c_float(1.0))
+            for item in items:
+                place = where()
+                if place not in WRITTEN_IN | DRAWN_IN:
+                    return {"ok": False, "place": place, "error": f"The cursor of {app_name} is in no place to write in ({place.removeprefix('AX') or 'nowhere'}). Nothing more was typed."}
+                if item.get("key") == "Enter" and place in WRITTEN_IN:
+                    return {"ok": False, "place": place, "error": "Return could send something from this field. It was not pressed."}
+                if "text" in item:
+                    if not can_be_typed(item["text"]):
+                        return {"ok": False, "place": place, "error": "One text may have up to 80 plain characters, without line breaks."}
+                    for letter in item["text"]:
+                        send(0, letter.encode('utf-16-le'))
+                elif item.get("key") in KEY_CODES:
+                    send(KEY_CODES[item["key"]])
+                else:
+                    return {"ok": False, "place": place, "error": f"There is no key called {item.get('key')} here."}
+                time.sleep(0.05)
+            return {"ok": True, "place": place}
+        finally:
+            _cf.CFRelease(app)
+
+    @staticmethod
+    def _read(elem, name: str):
+        """An attribute, owned by the caller, or None."""
+        found = c_void_p()
+        return found.value if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS[name], byref(found)) == 0 else None
+
+    def _texts_around(self, field) -> List[str]:
+        """The first texts of the window that a field is in, without the field, to see whether a search has begun."""
+        window, texts, until = self._read(field, 'AXWindow'), [], time.perf_counter() + 0.5
+
+        def go(elem, depth):
+            if depth > 14 or len(texts) >= 400 or time.perf_counter() > until or _cf.CFEqual(elem, field):
+                return
+            for name in ('AXTitle', 'AXDescription', 'AXValue'):
+                value = self._read(elem, name)
+                if value:
+                    text = _cf_to_str(value)
+                    _cf.CFRelease(value)
+                    if text:
+                        texts.append(text)
+            array = self._read(elem, 'AXChildren')
+            if array:
+                for n in range(_cf.CFArrayGetCount(array)):
+                    go(_cf.CFArrayGetValueAtIndex(array, n), depth + 1)
+                _cf.CFRelease(array)
+
+        if window:
+            go(window, 0)
+            _cf.CFRelease(window)
+        return texts
+
+    def _type_keys(self, field, pid: int, text: str) -> bool:
+        """Type into a search field with key events for that app alone, because some apps only search then. The app stays behind.
+        Elsewhere keys are shortcuts, so each one goes only while the app's focus is in this very field."""
+        app = _ax.AXUIElementCreateApplication(pid)
+
+        def has_focus():
+            focused = self._read(app, 'AXFocusedUIElement')
+            if not focused:
+                return False
+            same = _cf.CFEqual(focused, field)
+            _cf.CFRelease(focused)
+            return same
+
+        try:
+            _ax.AXUIElementSetMessagingTimeout(app, ctypes.c_float(1.0))
+            _ax.AXUIElementSetAttributeValue(field, _INTERNED_CFSTRS['AXFocused'], _kCFBooleanTrue)
+            time.sleep(0.3)
+            if not has_focus():
+                return False
+            empty = _cf.CFStringCreateWithCString(None, b'', 0x08000100)
+            _ax.AXUIElementSetAttributeValue(field, _INTERNED_CFSTRS['AXValue'], empty)
+            _cf.CFRelease(empty)
+            for letter in text:
+                if not has_focus():
+                    return False
+                units = letter.encode('utf-16-le')
+                for down in (True, False):
+                    event = _cg.CGEventCreateKeyboardEvent(None, 0, down)
+                    _cg.CGEventSetFlags(event, 0)  # the person may be holding Command in another app right now
+                    _cg.CGEventKeyboardSetUnicodeString(event, len(units) // 2, units)
+                    _cg.CGEventPostToPid(pid, event)
+                    _cf.CFRelease(event)
+                time.sleep(0.02)
+            return True
+        finally:
+            _cf.CFRelease(app)
 
     # -----------------------------------------------------------------------
     # Socket IPC Server Loop
@@ -1150,8 +1554,21 @@ class AXDaemon:
                 x=req.get("x"),
                 y=req.get("y"),
                 fallback_to_pid_click=req.get("fallback_to_pid_click", True),
-                button=req.get("button", "left")
+                button=req.get("button", "left"),
+                stay_behind=bool(req.get("stay_behind", False))
             )
+
+        elif action == "windows":
+            return self.window_titles(app_name=req.get("app_name"))
+
+        elif action == "type_keys":
+            return self.type_where_cursor_is(app_name=req.get("app_name"), items=req.get("items") or [])
+
+        elif action == "new_document":
+            return self.new_document(app_name=req.get("app_name"), pid=req.get("pid"))
+
+        elif action == "menu":
+            return self.menu(app_name=req.get("app_name"), path=req.get("path"), press=req.get("press", True))
 
         elif action == "click_pid":
             target_pid = req.get("pid")
@@ -1244,12 +1661,14 @@ class AXDaemon:
         # Security invariant: socket permission 0700
         os.chmod(self.socket_path, 0o700)
         self._server_sock.listen(16)
+        self._own_socket = os.stat(self.socket_path).st_ino
         self._running = True
 
         print(f"🚀 Antigravity Resident AXDaemon running on {self.socket_path} (PID {os.getpid()})")
 
         def run_loop():
-            while self._running:
+            written = os.stat(__file__).st_mtime_ns
+            while self._running and self._is_reachable() and os.path.exists(__file__) and os.stat(__file__).st_mtime_ns == written:  # after an update the next question starts the new one
                 try:
                     r, _, _ = select.select([self._server_sock], [], [], 0.5)
                     if r and self._running:
@@ -1268,6 +1687,13 @@ class AXDaemon:
             self._server_thread = threading.Thread(target=run_loop, daemon=True)
             self._server_thread.start()
 
+    def _is_reachable(self) -> bool:
+        """Whether the socket under its name is still its own. After another daemon took its place nobody can ask this one any more, so it ends."""
+        try:
+            return os.stat(self.socket_path).st_ino == self._own_socket
+        except OSError:
+            return False
+
     def stop(self):
         """Clean shutdown releasing all resources and unlinking socket."""
         self._running = False
@@ -1279,12 +1705,8 @@ class AXDaemon:
                 pass
             self._server_sock = None
 
-        if os.path.exists(self.socket_path) or os.path.lexists(self.socket_path):
-            try:
-                os.unlink(self.socket_path)
-            except OSError:
-                pass
-
+        if self._own_socket and os.path.exists(self.socket_path) and not self._is_reachable():
+            return  # the socket and the token belong to the one that took its place
         self.security.cleanup()
 
 

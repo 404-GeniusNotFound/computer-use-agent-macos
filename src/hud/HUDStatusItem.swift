@@ -16,6 +16,11 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     private(set) var contextMenu: NSMenu?
     public weak var panel: HUDPanel?
     var onTriggerVoice: (() -> Void)?
+    var onShowPanel: (() -> Void)?
+    var onHidePanel: (() -> Void)?
+    var panelIsOpen: (() -> Bool)?
+    var onPlan: (() -> Void)?
+    var onSwitchAccount: (() -> Void)?
 
     override init() {
         super.init()
@@ -32,7 +37,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         if let button = item.button {
             button.image = createTemplateIcon()
             button.imagePosition = .imageOnly
-            button.toolTip = "Antigravity HUD (Left-click for Settings, Right-click for Menu)"
+            button.toolTip = "Mac Agent"
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.action = #selector(handleStatusButtonClick(_:))
             button.target = self
@@ -43,7 +48,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     }
 
     private func createTemplateIcon() -> NSImage {
-        if let symbol = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Antigravity HUD") {
+        if let symbol = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Mac Agent") {
             symbol.isTemplate = true
             return symbol
         }
@@ -79,7 +84,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     @objc private func configDidChange(_ notification: Notification) {
         let config = (notification.object as? HUDConfig) ?? HUDConfigManager.shared.config
         let modeDisplay = config.mode == "conversational" ? "Conversational" : "Single-Shot"
-        statusItem?.button?.toolTip = "Antigravity HUD (\(modeDisplay))"
+        statusItem?.button?.toolTip = "Mac Agent (\(modeDisplay))"
     }
 
     // MARK: - Menu Bar Button Action
@@ -104,7 +109,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     // MARK: - Contextual Menu
 
     private func buildContextMenu() {
-        let menu = NSMenu(title: "Antigravity Menu")
+        let menu = NSMenu(title: "Mac Agent")
         menu.delegate = self
         self.contextMenu = menu
     }
@@ -113,17 +118,34 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         guard let menu = contextMenu else { return }
         menu.removeAllItems()
 
-        // 1. Header (Brand)
-        let header = NSMenuItem(title: "Antigravity Brain HUD", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
+        // 1. Closing first: it is what someone looks for when the panel is in the way
+        let open = panelIsOpen?() ?? true
+        for (title, act) in [open ? ("Close Panel", #selector(menuHidePanel)) : ("Open Panel", #selector(menuShowPanel)), ("Quit Mac Agent", #selector(menuQuit))] {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
 
-        // 2. Status Info
-        let stateName = panel?.currentState.name ?? "IDLE"
-        let statusItem = NSMenuItem(title: "Status: \(stateName)", action: nil, keyEquivalent: "")
-        statusItem.isEnabled = false
-        menu.addItem(statusItem)
-
+        menu.addItem(NSMenuItem.separator())
+        // Where it works
+        for (title, act, on) in [("Work in the Background", #selector(menuWorkBehind), WorkMode.behind), ("Work in Front of Me", #selector(menuWorkInFront), !WorkMode.behind)] {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            item.state = on ? .on : .off
+            menu.addItem(item)
+        }
+        if WorkMode.behind {
+            let item = NSMenuItem(title: "Show What It's Doing", action: #selector(menuShowWork), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.addItem(secondLookItem())
+        menu.addItem(NSMenuItem.separator())
+        for (title, act) in [("How Much Is Left on My Plan", #selector(menuPlan)), ("Switch Google Account…", #selector(menuSwitchAccount))] {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
         menu.addItem(NSMenuItem.separator())
 
         // 3. Settings / Preferences
@@ -135,7 +157,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         let config = HUDConfigManager.shared.config
         let hotkey = config.hotkey
         let hotkeyDisplay = hotkey == "command_space" ? "⌘Space" : (hotkey == "option_space" ? "⌥Space" : (hotkey == "command_shift_space" ? "⇧⌘Space" : "⌃Space"))
-        let voiceItem = NSMenuItem(title: "Trigger Dictation (\(hotkeyDisplay))", action: #selector(menuTriggerVoice), keyEquivalent: "")
+        let voiceItem = NSMenuItem(title: "Speak a Task (\(hotkeyDisplay))", action: #selector(menuTriggerVoice), keyEquivalent: "")
         voiceItem.target = self
         menu.addItem(voiceItem)
 
@@ -143,23 +165,55 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
 
         // 5. Turn-Taking Mode Toggles
         let currentMode = config.mode
-        let singleShotItem = NSMenuItem(title: "Mode: Single-Shot", action: #selector(menuSelectSingleShot), keyEquivalent: "")
+        let singleShotItem = NSMenuItem(title: "Listen Only When I Click", action: #selector(menuSelectSingleShot), keyEquivalent: "")
         singleShotItem.target = self
         singleShotItem.state = (currentMode != "conversational") ? .on : .off
         menu.addItem(singleShotItem)
 
-        let conversationalItem = NSMenuItem(title: "Mode: Conversational", action: #selector(menuSelectConversational), keyEquivalent: "")
+        let conversationalItem = NSMenuItem(title: "Keep Listening After an Answer", action: #selector(menuSelectConversational), keyEquivalent: "")
         conversationalItem.target = self
         conversationalItem.state = (currentMode == "conversational") ? .on : .off
         menu.addItem(conversationalItem)
 
-        menu.addItem(NSMenuItem.separator())
-
-        // 6. Quit Action
-        let quitItem = NSMenuItem(title: "Quit Antigravity", action: #selector(menuQuit), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
     }
+
+    /// Which apps Second look reads. It is off until the person ticks one, and off again after Mac Agent is started anew.
+    private func secondLookItem() -> NSMenuItem {
+        let inside = NSMenu(title: "Second Look")
+        func add(_ title: String, _ act: Selector?, on: Bool = false) {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            item.state = on ? .on : .off
+            inside.addItem(item)
+        }
+        add("Off", #selector(menuSecondLookOff), on: SecondLook.apps.isEmpty)
+        inside.addItem(NSMenuItem.separator())
+        add("Warn me when what I write contradicts these apps:", nil)
+        for app in SecondLook.choices { add(app, #selector(menuSecondLookApp(_:)), on: SecondLook.apps.contains(app)) }
+        inside.addItem(NSMenuItem.separator())
+        add("Let Gemini Judge Unclear Lines (Sends Them to Google)", #selector(menuSecondLookGemini), on: SecondLook.gemini)
+        let item = NSMenuItem(title: "Second Look", action: nil, keyEquivalent: "")
+        item.state = SecondLook.apps.isEmpty ? .off : .on
+        item.submenu = inside
+        return item
+    }
+
+    @objc private func menuSecondLookOff() { SecondLook.set(apps: []) }
+    @objc private func menuSecondLookGemini() { SecondLook.set(apps: SecondLook.apps, gemini: !SecondLook.gemini) }
+    @objc private func menuSecondLookApp(_ item: NSMenuItem) {
+        SecondLook.set(apps: SecondLook.apps.contains(item.title) ? SecondLook.apps.filter { $0 != item.title } : SecondLook.apps + [item.title])
+    }
+
+    /// The same menu, from the button in the panel.
+    func showMenu(under view: NSView) {
+        updateContextMenu()
+        contextMenu?.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
+    }
+
+    @objc private func menuShowPanel() { onShowPanel?() }
+    @objc private func menuPlan() { onPlan?() }
+    @objc private func menuSwitchAccount() { onSwitchAccount?() }
+    @objc private func menuHidePanel() { onHidePanel?() }
 
     private func showContextMenu(_ button: NSStatusBarButton) {
         updateContextMenu()
@@ -187,6 +241,13 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     @objc private func menuSelectConversational() {
         HUDConfigManager.shared.update { $0.mode = "conversational" }
     }
+
+    @objc private func menuWorkBehind() { WorkMode.behind = true }
+    @objc private func menuWorkInFront() {
+        WorkMode.behind = false
+        WorkWindow.shared.orderOut(nil)
+    }
+    @objc private func menuShowWork() { WorkWindow.shared.open() }
 
     @objc private func menuQuit() {
         NSApp.terminate(nil)

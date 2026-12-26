@@ -32,6 +32,11 @@ final class PhononVoice: @unchecked Sendable {
 
     private init() {
         choice = PhononVoice.isSelfTest ? "" : (UserDefaults.standard.string(forKey: PhononVoice.defaultsKey) ?? PhononVoice.names[0])
+    }
+
+    /// Only the helper's thread calls this. The Mac's sound system can take long to answer, and the panel must not wait for it.
+    private func connectPlayer() {
+        guard player.engine == nil else { return }
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
     }
@@ -45,7 +50,7 @@ final class PhononVoice: @unchecked Sendable {
     func start() {
         lock.lock(); defer { lock.unlock() }
         guard !PhononVoice.isSelfTest, process == nil, !choice.isEmpty, let uv = PhononVoice.findUV() else { return }
-        guard let script = PhononVoice.findScript() else { return }
+        guard let script = PhononVoice.findScript("phonon_voice.py") else { return }
 
         let helper = Process(), toHelper = Pipe(), fromHelper = Pipe()
         helper.executableURL = uv
@@ -82,6 +87,14 @@ final class PhononVoice: @unchecked Sendable {
         }
         player.play()
         return send(request)
+    }
+
+    /// Called when the person begins to speak, so that the answer doesn't wait for the model.
+    func warm() {
+        lock.lock()
+        let running = ready
+        lock.unlock()
+        if running { _ = send(["warm": true]) }
     }
 
     func stop() {
@@ -122,6 +135,7 @@ final class PhononVoice: @unchecked Sendable {
             guard let head = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
 
             if head["ready"] != nil {
+                connectPlayer()
                 lock.lock(); ready = true; lock.unlock()
                 print("[HUD] Phonon voice ready (\(choice))")
                 continue
@@ -175,18 +189,18 @@ final class PhononVoice: @unchecked Sendable {
         print("[HUD] Phonon stopped; using the Apple voice")
     }
 
-    /// The panel may run as bin/AntigravityHUD or from inside bin/VoicePanel.app, so look upwards.
-    private static func findScript() -> URL? {
+    /// The panel may run as bin/AntigravityHUD or from inside the app, so look upwards. The app may also have been moved.
+    static func findScript(_ name: String) -> URL? {
         var folder = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
         for _ in 0..<6 {
             folder.deleteLastPathComponent()
-            let script = folder.appendingPathComponent("src/voice/phonon_voice.py")
+            let script = folder.appendingPathComponent("src/voice/\(name)")
             if FileManager.default.fileExists(atPath: script.path) { return script }
         }
-        return nil
+        return AgentProcess.folder()?.appendingPathComponent("src/voice/\(name)")
     }
 
-    private static func findUV() -> URL? {
+    static func findUV() -> URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let folders = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
             + ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]

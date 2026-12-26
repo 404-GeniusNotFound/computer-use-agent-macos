@@ -4,11 +4,11 @@
 Antigravity-OS Native Core Subsystem
 
 Key Invariants:
-  1. Secure Runtime Directory: Enforces ~/.antigravity/run/ with strict mode 0700 (user-only read/write/exec).
+  1. Secure Runtime Directory: Enforces ~/.antigravity/run-v2/ with strict mode 0700 (user-only read/write/exec).
   2. Ephemeral Cryptographic Token: Generates 256-bit cryptographic auth token stored in
-     ~/.antigravity/run/daemon.token with strict mode 0600 (user-only read/write).
+     ~/.antigravity/run-v2/daemon.token with strict mode 0600 (user-only read/write).
   3. Constant-Time Authentication: Validates client auth handshake tokens via hmac.compare_digest.
-  4. Default Socket Path: ~/.antigravity/run/ax_daemon.sock (mode 0700).
+  4. Default Socket Path: ~/.antigravity/run-v2/ax_daemon.sock (mode 0700).
 """
 
 import os
@@ -18,7 +18,8 @@ import secrets
 from typing import Optional, Dict, Any
 
 
-DEFAULT_RUN_DIR = os.path.expanduser("~/.antigravity/run")
+# A folder of its own, so that an older copy of this project running on the same Mac never answers for this one.
+DEFAULT_RUN_DIR = os.path.expanduser("~/.antigravity/run-v2")
 DEFAULT_SOCKET_PATH = os.path.join(DEFAULT_RUN_DIR, "ax_daemon.sock")
 DEFAULT_TOKEN_PATH = os.path.join(DEFAULT_RUN_DIR, "daemon.token")
 

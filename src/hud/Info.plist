@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.404-geniusnotfound.computer-use-agent.voice</string>
+	<string>io.github.404-geniusnotfound.computer-use-agent.app</string>
 	<key>CFBundleExecutable</key>
-	<string>VoicePanel</string>
+	<string>MacAgent</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -13,10 +13,16 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>CFBundleName</key>
-	<string>Voice Panel</string>
+	<string>Mac Agent</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>The voice panel listens while it is open, so you can speak a task.</string>
+	<string>Mac Agent listens after you press the microphone, so you can speak a task.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>The voice panel turns what you say into text.</string>
+	<string>Mac Agent turns what you say into text.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Mac Agent does the tasks you give it in your apps.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>The listening model can be kept on another disk.</string>
 </dict>
 </plist>

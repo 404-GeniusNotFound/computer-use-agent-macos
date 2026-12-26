@@ -1,0 +1,95 @@
+name: agent v2
+on:
+  push:
+    branches: [main]
+    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/mac_app.sh, tests/real_tasks.py, tests/test_saved.py tests/test_learned.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/test_small_talk.py, plugin/server/**, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
+  pull_request:
+    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/mac_app.sh, tests/real_tasks.py, tests/test_saved.py tests/test_learned.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/test_small_talk.py, plugin/server/**, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    strategy:
+      matrix:
+        model: ["", nemo-parakeet-tdt-0.6b-v3]  # empty means the default
+    runs-on: ubuntu-latest
+    env:
+      MAC_AGENT_EARS: ${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_private.py tests/test_saved.py tests/test_learned.py tests/test_second_look.py tests/test_voice_agent.py tests/test_open_ears.py tests/test_small_talk.py
+      - name: Phonon speaks and the open model writes it down
+        run: uv run --no-project --python 3.12 tests/voice_loop.py
+  mac:
+    # GitHub often has no Apple silicon Mac free, so an Intel one runs the same checks.
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_private.py tests/test_saved.py tests/test_learned.py tests/test_second_look.py tests/test_voice_agent.py tests/test_open_ears.py tests/test_small_talk.py
+      - name: Phonon speaks and the open model writes it down
+        if: matrix.machine == 'macos-latest'  # the speech packages are for Apple silicon
+        run: uv run --no-project --python 3.12 tests/voice_loop.py
+      - name: Two builds signed with one key are the same app
+        if: always()
+        timeout-minutes: 3
+        run: bash tests/signing_key.sh
+      - name: Build the voice panel
+        run: bash bin/build_hud.sh
+      - name: Panel self-test
+        if: always()
+        timeout-minutes: 3
+        run: bin/AntigravityHUD --test
+      - name: The app starts the agent by itself
+        if: always()
+        timeout-minutes: 3
+        run: bash tests/mac_app.sh
+      - name: The Mac tools' own tests
+        if: always()
+        timeout-minutes: 3
+        # Without those that allow a step 1 to 8 ms, which these shared machines don't always manage.
+        run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q tests/test_resident_ax_daemon.py tests/test_native_ax_actuator.py tests/test_daemon_security.py -k "not latency and not process_targeted_pid_click and not ping_pong"
+      - name: Work out 12 times 7 in Calculator
+        if: always()
+        timeout-minutes: 3
+        run: python3 tests/mac_apps.py
+      - name: Work web pages in Chrome
+        if: always()
+        timeout-minutes: 3
+        env: {MAC_AGENT_HEADLESS: "1", MAC_AGENT_CHROME_PORT: "9444", MAC_AGENT_CHROME_PROFILE: "${{ runner.temp }}/chrome"}
+        run: python3 tests/mac_web.py
+      - name: A tab of its own in someone's Chrome
+        if: always()
+        timeout-minutes: 2
+        run: python3 tests/own_chrome.py
+      - name: Write and change slides on a stand-in for Google Slides
+        if: always()
+        timeout-minutes: 3
+        env: {MAC_AGENT_HEADLESS: "1", MAC_AGENT_CHROME_PORT: "9448", MAC_AGENT_CHROME_PROFILE: "${{ runner.temp }}/chrome-slides"}
+        run: python3 tests/google_slides.py
+      - name: One long task across a website, Calculator and TextEdit
+        if: always()
+        timeout-minutes: 3
+        env: {MAC_AGENT_HEADLESS: "${{ matrix.machine == 'macos-26-intel' && '1' || '0' }}", MAC_AGENT_CHROME_PORT: "9445", MAC_AGENT_CHROME_PROFILE: "${{ runner.temp }}/chrome-long"}
+        run: python3 tests/mac_long.py
+      - name: The tasks for the real Gemini, rehearsed without it
+        if: always()
+        timeout-minutes: 3
+        env: {MAC_AGENT_HEADLESS: "1", MAC_AGENT_CHROME_PORT: "9446", MAC_AGENT_CHROME_PROFILE: "${{ runner.temp }}/chrome-tasks"}
+        run: python3 -u tests/real_tasks.py --rehearse
+      - name: Second look finds a wrong total in a draft
+        if: always()
+        timeout-minutes: 3
+        run: python3 -u tests/mac_second_look.py
+      - name: The first-run check says what is missing
+        if: always()
+        timeout-minutes: 5
+        run: bash bin/start --check || true

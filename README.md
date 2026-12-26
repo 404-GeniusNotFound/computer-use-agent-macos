@@ -8,7 +8,7 @@ Tell your Mac what to do in plain words, and it does it: it opens the app, moves
 
 ## Things you can ask
 
-Say these to the small floating voice panel (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/voice_agent.py`](src/agent/voice_agent.py), which reads the screen, picks the next steps and runs them with the 16 tools. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
+Say these to the small floating voice panel (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/agent_v2.py`](src/agent/agent_v2.py): Antigravity reads the screen and picks the steps, and this project checks each one before running it. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. You can also talk to it while it works ("no, the second one"), and a follow-up remembers the last task. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
 
 | Say this | What it does |
 |---|---|
@@ -21,7 +21,9 @@ Photo Booth has a saved shortcut. For the rest, the AI model reads the screen an
 
 ## Runs on a Gemini subscription
 
-I built and ran this on my Google AI Pro subscription, through Google Antigravity. There was no separate API key and no extra cost per task. The voice panel uses Apple's speech recognition by default.
+I built and ran this on my Google AI Pro subscription, through Google Antigravity. There was no separate API key and no extra cost per task. The voice panel listens and speaks with open models that run on your Mac.
+
+Version 2 lets Antigravity run the whole task with this project's tools, which is the use Google's terms allow. [What changed, how to test it, and how to go back](docs/V2.md).
 
 ## How it works
 
@@ -46,7 +48,7 @@ Clicks stay inside the window it is working in, and you can stop a task part-way
 
 ## The LangGraph agent
 
-[`langgraph_agent/`](langgraph_agent/README.md) runs browser tasks as a LangGraph of seven checked steps, using this project's own tools.
+[`langgraph_agent/`](langgraph_agent/README.md) has two graphs. `mac-graph-v2` hands a whole task to Antigravity and retries only when that is safe. The first version, shown below, runs browser tasks as seven checked steps.
 
 [![Animation: the agent clicks a button that does nothing, notices, tries another, asks a person before booking, then checks the page.](docs/langgraph/how-it-works.svg)](https://404-geniusnotfound.github.io/computer-use-agent-macos/langgraph/)
 
@@ -76,13 +78,13 @@ More detail is in [ARCHITECTURE.md](ARCHITECTURE.md) and `docs/`.
 | `src/` | The agent: perception, actuation, grounding, memory, governor, a small status HUD (Swift) |
 | `plugin/` | The packaged version: MCP server, Chrome extension, skills |
 | `examples/` | Small demos: drawing on a canvas, browser tasks, perception benchmarks |
-| `src/agent/` | The voice agent: spoken task to Gemini to checked steps |
+| `src/agent/` | The voice agent: `agent_v2.py` (current) and `voice_agent.py` (version 1, also holds the shared rules) |
 | `langgraph_agent/` | The LangGraph agent, with its own tests and test cases |
 | `tests/` | Test suite, mostly for the pieces that do not need a screen |
 
 ## Try it
 
-You need a Mac with Python 3. Grant your terminal or editor **Accessibility** and **Screen Recording** permission in System Settings, because the agent cannot see or control anything without them.
+You need a Mac with Python 3.10 or later (`./bin/start` brings its own). Grant your terminal or editor **Accessibility** and **Screen Recording** permission in System Settings, because the agent cannot see or control anything without them. From macOS 27.3, the first one is called **System & App Protection Override**, and [the version 2 guide](docs/V2.md#try-it-on-your-mac) says what to choose there.
 
 Add the server to an MCP client:
 
@@ -106,10 +108,12 @@ Needs the Swift compiler (`xcode-select --install`) and [uv](https://docs.astral
 ```bash
 bash bin/build_hud.sh
 python3 plugin/server/bridge_daemon.py &   # carries out what you say
-open bin/VoicePanel.app
+open "bin/Mac Agent.app"
 ```
 
 It also needs the Antigravity CLI (`agy`), signed in with your Google account: that is how Gemini runs without an API key. Press the panel's shortcut (Option + Space, or the one you pick in its settings) and say a task, for example "what is 12 times 7 in Calculator?". Websites open in a Chrome profile of the agent's own (`~/.antigravity/voice-chrome`), so sign in to sites there yourself once.
+
+The panel listens with [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) (about 760 MB, downloaded once). Until it is ready, and if it fails, Apple's recognizer is used. If you used the panel before, choose **Open** under Speech Engine in its settings.
 
 macOS asks for the microphone and speech recognition the first time, and the program running the bridge needs Accessibility access to press buttons in apps. The Phonon 31M voice (about 200 MB) downloads once and then runs on the CPU. Pick Juniper, Russell or an Apple voice in the panel's settings. If Phonon is not available, the panel uses an Apple voice.
 
@@ -123,6 +127,10 @@ This software can click and type on your computer, so treat it like one.
 - Task runners that execute commands are meant for tasks you wrote. Do not point them at untrusted input.
 
 Found a problem? Open an issue.
+
+## Credits
+
+Speech to text: Parakeet by NVIDIA, trained further by Moondream (CC BY 4.0), [converted to ONNX](https://huggingface.co/maaaaat/parakeet-ultra-onnx) by maaaaat and run by [onnx-asr](https://github.com/istupakov/onnx-asr) (MIT). Voice: Phonon by Gradium (Apache 2.0).
 
 ## Licence
 

@@ -31,6 +31,7 @@ import uuid
 import re
 import logging
 import urllib.request
+from urllib.parse import parse_qs
 from typing import Dict, Any, List, Optional, Callable, Union
 
 logger = logging.getLogger("bridge_daemon")
@@ -714,6 +715,7 @@ class ChromeBridgeDaemon:
         self.running = False
         self.thread = None
         self.clients: List[ChromeWebSocketClient] = []
+        self.second_look_process, self.second_look_lock = None, threading.Lock()
         self.clients_lock = threading.Lock()
         self.pending_requests: Dict[str, Dict[str, Any]] = {}
         self.pending_lock = threading.Lock()
@@ -1118,6 +1120,38 @@ class ChromeBridgeDaemon:
                 res = self.handle_hud_input(payload)
                 status_code = 400 if (not res.get("ok", True) and "Transcript or query text is required" in res.get("error", "")) else 200
                 self._send_http_response(sock, status_code, "OK" if status_code == 200 else "Bad Request", res)
+                return
+
+            # The plan of the Google account that Antigravity is signed in to
+            if method == "GET" and path == "/api/plan":
+                agent = self.voice_agent_for({})
+                left = agent.brain.left() if hasattr(agent, "switch_account") else []
+                self._send_http_response(sock, 200, "OK", {"ok": bool(left), "left": [{"window": window, "share": share} for window, share in left]})
+                return
+            if method == "POST" and path == "/api/switch-account":
+                agent = self.voice_agent_for({}, needs_gemini=False)
+                if not hasattr(agent, "switch_account"):
+                    self._send_http_response(sock, 200, "OK", {"ok": False})
+                    return
+                threading.Thread(target=lambda: agent.notice(agent.switch_account()), daemon=True).start()  # signing in takes as long as the person needs
+                self._send_http_response(sock, 200, "OK", {"ok": True})
+                return
+
+            # Behind the person's windows or in front of them, also for a task that is running
+            if method == "POST" and path == "/api/work-mode":
+                if hasattr(self.voice_agent, "work_in_front"):
+                    self.voice_agent.work_in_front("visible=1" in full_path)
+                self._send_http_response(sock, 200, "OK", {"ok": True})
+                return
+            # Second look reads the apps that the person ticked in the menu, and is off without any
+            if method == "POST" and path == "/api/second-look":
+                asked = parse_qs(full_path.partition("?")[2])
+                reads = self.second_look(asked.get("app", []), "1" in asked.get("gemini", []))
+                self._send_http_response(sock, 200, "OK", {"ok": reads is not None, "reads": reads or []})
+                return
+            if method == "POST" and path == "/api/show-work":
+                process = self.voice_agent.bring_to_front() if hasattr(self.voice_agent, "bring_to_front") else 0
+                self._send_http_response(sock, 200, "OK", {"ok": True, "process": process})
                 return
 
             # GET /hud/status
@@ -1642,20 +1676,44 @@ class ChromeBridgeDaemon:
 
         # 0. A task or a question in progress: this is an answer, or a request to stop
         agent = self.voice_agent
-        stop = bool(re.fullmatch(r"(please )?(stop|cancel|abort|never mind)( it| that| now| please)?[.!]?", lower_q))
+        said = " ".join(re.findall(r"[a-z']+", lower_q))
+        stop = bool(re.fullmatch(r"(please )?(stop|cancel|abort|never mind)( it| that| now| please)?", said))
         busy = agent is not None and agent.busy()
+        if busy:  # while it works, a wrong stop costs less than a missed one
+            stop = stop or bool(re.fullmatch(r"((no|wait|hey|ok|okay|please|just) )*(stop|cancel|abort|hold on|wait|never mind)"
+                                             r"( (it|that|this|now|please|stop|everything|the task|right now|doing that))*", said))
         if stop or busy:
             if stop:
                 reply = "" if busy else "Nothing is running."
                 if busy:
                     agent.stop()  # it says "Okay, I stopped" itself
             elif agent.waiting:
-                agent.answer(q)
+                if hasattr(agent, "tools_in_background"):
+                    agent.answer(q, typed=payload.get("typed") is True)  # the microphone also hears other people in the room
+                else:
+                    agent.answer(q)
                 reply = ""  # the agent speaks for itself once it has heard the answer
+            elif answer := self.small_talk(q):
+                reply = answer
+            elif hasattr(agent, "steer") and agent.steer(q):
+                reply = "Okay."  # version 2 takes it into account in the task that is running
             else:
                 reply = "I'm still on the last task. Say stop if you want me to leave it."
             return {"ok": True, "intent": "agent_reply", "spoken_response": reply,
                     "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+
+        # A greeting or the time needs no Gemini, which would take seconds to say hello
+        if answer := self.small_talk(q):
+            return {"ok": True, "intent": "conversation", "spoken_response": answer,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+
+        # Version 2 does plain commands itself, with its own checks. The rules below click without asking first.
+        if re.match(r"(?:please\s+)?(?:click|press|tap|select|hit|go\s+to|navigate\s+to|open|launch)\b", lower_q):
+            agent = self.voice_agent_for(payload, needs_gemini=False)
+            if hasattr(agent, "steer") and agent.start(q):
+                # "Open Notes" is done before anything could be said. Longer ones may take a while.
+                return {"ok": True, "intent": "agent_task", "spoken_response": "On it." if len(q.split()) > 5 else "",
+                        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
         # Anything with more than one part goes to Gemini, not to the single-command rules below
         several = bool(re.search(r"\b(and|then)\b", lower_q))
@@ -1813,7 +1871,8 @@ class ChromeBridgeDaemon:
         if injected:
             spoken_response = f"Submitted: {q[:35]}"
         elif agent is not None and agent.start(q):
-            return {"ok": True, "intent": "agent_task", "spoken_response": "On it.",
+            question = re.match(r"(what|who|when|where|why|how|which|is|are|was|were|did|does|do)\b", lower_q)
+            return {"ok": True, "intent": "agent_task", "spoken_response": "Let me check." if question else "On it.",
                     "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
         else:
             spoken_response = self._synthesize_droid_response(q)
@@ -1827,8 +1886,42 @@ class ChromeBridgeDaemon:
             "latency_ms": round(latency_ms, 2)
         }
 
-    def voice_agent_for(self, payload: Dict[str, Any]):
-        """The Gemini agent that does spoken tasks, or None in tests or when `agy` is not installed."""
+    @staticmethod
+    def small_talk(text: str) -> str:
+        """An instant answer to a greeting or the like, or '' for everything else and for version 1."""
+        if os.environ.get("MAC_AGENT_ENGINE", "v2") == "v1":
+            return ""
+        folder = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "agent"))
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+        import small_talk
+        return small_talk.reply(text)
+
+    def second_look(self, apps: List[str], gemini: bool):
+        """Runs watch.py for these apps in place of an earlier one. Returns the apps that it reads, or None if it can't run."""
+        with self.second_look_lock:
+            if self.second_look_process and self.second_look_process.poll() is None:
+                self.second_look_process.terminate()  # it stops its own helpers
+                try:
+                    self.second_look_process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.second_look_process.kill()
+            self.second_look_process = None
+            agent = self.voice_agent_for({}, needs_gemini=False) if apps else None
+            if not agent:
+                return None if apps else []
+            blocked = sys.modules["voice_agent"].BLOCKED_APPS
+            reads = [app for app in apps if app and not app.startswith("-") and not blocked.search(app)]
+            if reads:
+                watch = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "agent", "watch.py"))
+                # What it prints quotes the draft, so it is not kept in the log. It ends by itself when this process does.
+                self.second_look_process = subprocess.Popen([sys.executable, watch, *([] if gemini else ["--no-gemini"]), *reads],
+                                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return reads
+
+    def voice_agent_for(self, payload: Dict[str, Any], needs_gemini: bool = True):
+        """The Gemini agent that does spoken tasks, or None in tests or when `agy` is not installed.
+        Version 2 does plain commands without Gemini, so for those it is returned either way."""
         if os.environ.get("ANTIGRAVITY_TESTING") or payload.get("test_mode") or payload.get("dry_run"):
             return None
         if self.voice_agent is None:
@@ -1840,14 +1933,27 @@ class ChromeBridgeDaemon:
             except ImportError as e:
                 logger.debug(f"Voice agent unavailable: {e}")
                 return None
-            agent = voice_agent.VoiceAgent(
+            engine, more = voice_agent.VoiceAgent, {}
+            if os.environ.get("MAC_AGENT_ENGINE", "v2") != "v1":  # MAC_AGENT_ENGINE=v1 goes back to the first version
+                import agent_v2
+                engine, more = agent_v2.AgentV2, {"show": agent_v2.Display(voice_agent.panel)}
+            agent = engine(
                 say=lambda text: voice_agent.panel("/speak", text=text),
                 ask=lambda text: voice_agent.panel("/ask", text=text),
-                log=lambda line: print(line, flush=True))
-            if not agent.brain.available():
+                log=lambda line: print(line, flush=True), **more)
+            if not agent.brain.available() and not hasattr(agent, "steer"):
                 return None
             self.voice_agent = agent
-            threading.Thread(target=agent.brain.start, daemon=True).start()  # warm Gemini up for the first task
+            if hasattr(agent, "notice"):
+                agent.notice = lambda text: voice_agent.panel("/notice", text=text)
+            if hasattr(agent.tools, "pointer"):
+                agent.tools.pointer = lambda **where: voice_agent.panel("/cursor", **where)
+            if agent.brain.available():
+                threading.Thread(target=getattr(agent, "warm", agent.brain.start), daemon=True).start()  # warm Gemini up for the first task
+        if "visible" in payload and hasattr(self.voice_agent, "work_in_front") and not self.voice_agent.busy():
+            self.voice_agent.work_in_front(bool(payload["visible"]))
+        if needs_gemini and not self.voice_agent.brain.available():
+            return None
         return self.voice_agent
 
     def get_hud_status(self) -> Dict[str, Any]:
@@ -2094,10 +2200,13 @@ def main():
 
     daemon = ChromeBridgeDaemon(host=args.host, port=args.port)
     print(f"🌐 Antigravity-OS Chrome Bridge Daemon listening on ws://{args.host}:{args.port} and http://{args.host}:{args.port}...")
+    daemon.voice_agent_for({})  # starts Gemini now, which would otherwise add seconds to the first request
     try:
         daemon.start(background=False)
     except KeyboardInterrupt:
         print("\nStopping bridge daemon...")
+        if daemon.voice_agent is not None:
+            daemon.voice_agent.close()
         daemon.stop()
 
 
