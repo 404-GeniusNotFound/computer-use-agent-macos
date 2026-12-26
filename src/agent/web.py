@@ -461,6 +461,14 @@ class Chrome:
         if not done:
             self.send("Input.insertText", page.session, stop_at_dialog=True, text=text)
 
+    def secret_field(self):
+        """The name of the field that the cursor is in, 'password' for all that is secret, '' in a frame that can't be seen into, and None if it is in none."""
+        return self.run("""(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
+            if (!e || e === document.body) return null;
+            if (e.tagName === 'IFRAME') return '';
+            if (e.type === 'password' || /cc-|one-time-code/.test(e.autocomplete || '')) return 'password';
+            return [e.ariaLabel, e.placeholder, e.name, e.id, ...[...(e.labels || [])].map(l => l.innerText)].filter(Boolean).join(' ') || ' '; })()""", self.page)
+
     def keyboard(self, items):
         """Keys and text for an editor that draws its own page, such as Google Slides, where there are no fields to type into."""
         page = self.page

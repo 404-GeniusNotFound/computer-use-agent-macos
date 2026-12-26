@@ -78,7 +78,19 @@ class TestSeeingAndShowing(unittest.TestCase):
             self.assertEqual(asked, [])
             self.assertIn("do that part yourself", task.result[1])
 
-    def test_the_editor_tool_takes_only_its_own_keys_and_only_in_googles_editors(self):
+    def test_the_keyboard_elsewhere_presses_no_return_and_fills_in_no_password(self):
+        for items, field, ends, sent in (([{"key": "Enter"}], "Cell", False, 0), ([{"text": "a\nb"}], "Cell", False, 0), ([{"text": "x"}], "password", True, 0),
+                                         ([{"text": "x"}], "", False, 0), ([{"text": "4"}, {"key": "Tab"}], "Cell", False, 1)):
+            agent, task, _ = begin(screen(text="A table"))
+            task.call(*OPEN)
+            keys = []
+            agent.tools.surface = "web"
+            agent.tools.chrome = SimpleNamespace(secret_field=lambda: field, keyboard=keys.append)
+            agent.tools.in_chrome = lambda act, *given: act(*given)
+            task.call("editor", {"items": items})
+            self.assertEqual((bool(task.result), len(keys)), (ends, sent), (items, field))
+
+    def test_the_editor_tool_takes_only_its_own_keys(self):
         slides = "https://docs.google.com/presentation/d/abc/edit"
         self.assertTrue(v2.EDITOR.match(slides))
         for other in ("https://docs.google.com/forms/d/abc", "https://evil.example/https://docs.google.com/presentation/", "https://mail.google.com/"):

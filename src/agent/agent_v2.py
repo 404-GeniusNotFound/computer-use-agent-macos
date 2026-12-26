@@ -135,7 +135,8 @@ OWN_CHROME = re.compile(r"https://(?:docs\.google\.com/(?:presentation|document|
 PRESENTATION = re.compile(r"https://docs\.google\.com/presentation/")
 CHANGE = re.compile(r"\b(change|replace|rewrite|reword|rename|edit|update|correct|fix|shorten|shorter|longer|translate|instead|make the|overwrite|improve)\b", re.I)
 MAX_KEYS = 60
-HELP = re.compile(r"\b(?:help|manual|docs?|documentation|guide|support|how[- ]to|tutorial)\b", re.I)  # in the name or address of a page that says how something works
+HELP = re.compile(r"\b(?:help|manual|docs?|documentation|guide|support|how[- ]to|tutorial|instructions|reference|syntax|notation|faq)\b", re.I)  # in the name or address of a page that says how something works
+CURSOR_KEY = re.compile(r"(?:(?:right|left|up|down) arrow|arrow (?:right|left|up|down)|enter|return|tab)", re.I)  # on a keypad that a page shows
 TEACH_ME = "How would you do it? Tell me, or say \"watch me\" and show me, and I'll remember. Or say: figure it out."
 WATCH_SECONDS = 300
 TEACH_SECONDS = 1800  # so long an answer to that question is taken as teaching
@@ -170,7 +171,8 @@ TOOLS = [
          "Without texts it only reads the slide. Each box is checked after writing. then_say ends the task with that sentence if every box is right.", ["slides"],
          slides={"type": "array", "minItems": 1, "maxItems": slides.MAX_SLIDES, "items": {"type": "object", "required": ["slide"], "additionalProperties": False, "properties": {
              "slide": NUMBER, "texts": {"type": "array", "items": {"type": ["string", "null"]}}}}}, title={"type": "string", "description": "The name of the file, for a new presentation"}, then_say=TEXT),
-    tool("editor", "Work with the keyboard in Google Docs or Sheets, which have no fields to type into. Each item is one key or one text, in order. "
+    tool("editor", "Work with the keyboard on a web page where the cursor already is, for what has no field to type into: Google Docs and Sheets, or the cells of a table. "
+         "Each item is one key or one text, in order. Enter works in Google's editors only; elsewhere use Tab and the arrows. "
          "Read the answer to check what arrived.", ["items"],
          items={"type": "array", "minItems": 1, "maxItems": MAX_KEYS, "items": {"type": "object", "additionalProperties": False, "properties": {
              "key": {"type": "string", "enum": web.ALLOWED_KEYS}, "text": TEXT}}}),
@@ -666,6 +668,7 @@ class Task:
         self.asked_for_front = False
         self.declined = False  # the person said no or nothing, so the end says nothing about how well it worked
         self.stuck = False  # it needs the person to show it how
+        self.titles = set()  # of the web pages it read
         self.sent_to_help = False  # it wanted to give up without reading how it is done
         self.not_right = {}  # boxes on slides that could not be written as asked, and why
         self.on_slides = ""  # what the slides said when they were read back
@@ -698,6 +701,8 @@ class Task:
     def show(self, seen):
         """Remember a screen and describe it for Gemini."""
         self.number, self.seen = self.number + 1, seen
+        if seen["url"] and not EDITOR.match(seen["url"]):
+            self.titles.add(seen["title"])
         self.passed.append(v1.screen_text(seen))
         self.read = [*self.read[-30:], f"{seen['title']} {seen['text']} " + " ".join(f"{m['label']} {m['value']}" for m in seen["marks"])]
         self.agent.screen_number = self.number
@@ -992,6 +997,9 @@ class Task:
         if step["action"] == "press" and re.fullmatch(r"\d", step["target"]["label"].strip()):  # 1.60 reads the same as 1.6
             self.note(step)
             return f"Pressed, but the screen reads the same, as it does for a zero after the point. Check the number at the end.\n{self.show(after)}"
+        if self.agent.tools.surface == "web" and step["action"] == "press" and CURSOR_KEY.fullmatch(step["target"]["label"].strip()):
+            self.note(step)
+            return f"Pressed, but the screen reads the same, as it does when only the cursor moved. Check at the end that everything is in its place.\n{self.show(after)}"
         shown = self.show(after)
         if self.agent.tools_in_background() and self.failures and not self.asked_for_front and self.agent.tools.surface == "app":
             self.asked_for_front = True  # once, and only after a second try
@@ -1060,14 +1068,24 @@ class Task:
         return f"Done, and read back from the page:\n{self.on_slides}"
 
     def edit(self, items):
-        """Keys and text for Google's editors. They save every change and can undo it, and nothing is sent from there by a key."""
-        if self.agent.tools.surface != "web" or not EDITOR.match(self.seen["url"]):
-            raise Refused(f"Only for a document or spreadsheet that is open in Google's editor.\n{self.show(self.seen)}")
+        """Keys and text where the cursor is. Google's editors save every change and can undo it, and nothing is sent from there by a key.
+        On other pages Return could send something, so it isn't pressed here."""
+        if self.agent.tools.surface != "web":
+            raise Refused(f"Only for a web page.\n{self.show(self.seen)}")
+        google = EDITOR.match(self.seen["url"])
         if PRESENTATION.match(self.seen["url"]):
             raise Refused("Use the slides tool in a presentation.")
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_KEYS or not all(
                 isinstance(item, dict) and len(item) == 1 and (item.get("key") in web.ALLOWED_KEYS or isinstance(item.get("text"), str) and item["text"]) for item in items):
             raise Refused(f"Give 1 to {MAX_KEYS} items, each with one key or one text. Keys: {', '.join(web.ALLOWED_KEYS)}.")
+        if not google and any(item.get("key") in ("Enter", "Ctrl+M") or "\n" in item.get("text", "") for item in items):
+            raise Refused(f"Not done: outside Google's editors Return could send something. Leave it out, and use enter if you need it.\n{self.show(self.seen)}")
+        name = None if google else self.agent.tools.in_chrome(self.agent.tools.chrome.secret_field)
+        if name == "":
+            raise Refused(f"Not done: the cursor is in a part of the page that I can't check. Use press and type there.\n{self.show(self.seen)}")
+        if name and SECRET_FIELD.search(name):
+            self.end(False, "I don't type passwords, codes or card details. Please do that part yourself.")
+            raise Refused("Not allowed: the cursor is in a field for a password, a code or a card. The task has ended.")
         for item in items:
             if never := v1.refusal({"action": "type", "text": item.get("text", "")}):
                 self.end(False, never)
@@ -1080,6 +1098,8 @@ class Task:
         self.repeatable = False
         self.agent.tools.in_chrome(self.agent.tools.chrome.keyboard, items)
         self.acted += 1
+        if typed := " ".join(item["text"] for item in items if "text" in item):
+            self.last_typed = {"text": typed, "label": ""}  # so that Return asks
         after = self.agent.look_settled(before)
         return f"{'Done, and the screen changed.' if state(after) != before else 'Sent, but nothing on the screen seems to have changed.'}\n{self.show(after)}"
 
@@ -1724,7 +1744,7 @@ class AgentV2(v1.VoiceAgent):
             self.lesson, self.explained = None, []
         if task.acted and task.used and not task.declined:
             learned.came_of(task.used, worked and task.trouble < 3)
-        read_how = any(HELP.search(step.get("url") or step.get("label") or "") and not EDITOR.match(step.get("url") or "") for step in task.record)  # or it would read it again next time
+        read_how = any(HELP.search(name) for name in task.titles) or any(HELP.search(step.get("url") or step.get("label") or "") and not EDITOR.match(step.get("url") or "") for step in task.record)  # or it would read it again next time
         if task.places and (task.trouble or person.strip() or task.calls >= 6 and task.acted or read_how and worked or learned.FIGURE_OUT.search(request)):
             self.to_think_over = [*self.to_think_over[-2:], {"request": private.mask(request), "worked": worked, "trail": task.trail[-40:], "places": task.places,
                                                              "used": task.used, "read": task.read, "said": person, "kept": 0}]
