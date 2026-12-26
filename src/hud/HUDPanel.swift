@@ -658,7 +658,7 @@ class BridgeIPCClient {
     }
     private let session = URLSession(configuration: .ephemeral)
 
-    func postTranscript(transcript: String, isFinal: Bool, completion: ((Bool, String?) -> Void)? = nil) {
+    func postTranscript(transcript: String, isFinal: Bool, typed: Bool = false, completion: ((Bool, String?) -> Void)? = nil) {
         let endpoints = [
             "http://127.0.0.1:8765/hud/input",
             "http://127.0.0.1:8765/api/voice-query"
@@ -671,6 +671,7 @@ class BridgeIPCClient {
             "speech_engine": HUDConfigManager.shared.config.speechEngine,
             "source": "antigravity-hud",
             "visible": !WorkMode.behind,
+            "typed": typed,  // or clicked, and not heard by the microphone
             "timestamp": Date().timeIntervalSince1970
         ]
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
@@ -932,7 +933,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
                         if self.isValidDirective(transcript: text) {
                             self.onFinalTranscript?(text)
                         } else {
-                            print("[HUD] Spurious final transcript ignored by sanity gate: '\(text)' (peakRMS=\(self.peakRMS))")
+                            print("[HUD] Spurious final transcript ignored by sanity gate (peakRMS=\(self.peakRMS))")
                         }
                         self.stopRecording()
                     }
@@ -1750,7 +1751,7 @@ class HUDPanel: NSPanel {
             isListening = false
         }
         guard (isListening || isVisible) && currentState != .idle else {
-            print("[HUD] Dropping pending transcript: panel is dismissed or not listening (state: \(currentState.name), visible: \(isVisible)): '\(text)'")
+            print("[HUD] Dropping pending transcript: panel is dismissed or not listening (state: \(currentState.name), visible: \(isVisible))")
             return false
         }
         return true
@@ -1987,6 +1988,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         setupCommandPanel()
         WorkWindow.shared.onStop = { GlobalHotkeyManager.shared.onEscapePressed?() }
+        WorkWindow.shared.onAnswer = { [weak self] answer in self?.submitTyped(answer) }
         WorkWindow.shared.onOpenPanel = { [weak self] in self?.commandPanel.open() }
         FrontKeeper.shared.isNeeded = { [weak self] in WorkMode.behind && self?.panel.isWorking == true }
         FrontKeeper.shared.start()
@@ -2277,6 +2279,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Speak a question from the agent, then open the microphone once for the answer.
     private func askAndListen(_ question: String) {
+        if WorkMode.behind {  // the person is busy with something else, perhaps in a call: nothing is said aloud, and the microphone stays off
+            listenAfterSpeaking = false
+            inConversation = false
+            if commandPanel.isVisible { commandPanel.show(question: question) }
+            return WorkWindow.shared.ask(question)
+        }
         commandPanel.show(question: question)
         if !commandPanel.isVisible { commandPanel.orderFrontRegardless() }  // it can't go on without an answer
         guard !lastWasTyped else { return panel.showWork(question) }
@@ -2309,7 +2317,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// After an answer, listen for a while without a click. If nothing is said, the microphone goes off by itself.
     private func listenForMore() {
-        guard inConversation, !panel.isWorking else { return }
+        guard inConversation, !panel.isWorking, !WorkMode.behind else { return }
         if case .listening = panel.currentState { return }
         if !panel.isVisible { panel.summon(animated: false) }
         startVoiceRecognition(quietly: true)
@@ -2367,7 +2375,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Audio RMS energy gate and minimum word count sanity gate:
         // Prevent spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllables from submission
         guard SpeechRecognizerManager.shared.isValidDirective(transcript: trimmed) else {
-            print("[HUD] Dropping transcript failing sanity gate (peakRMS=\(SpeechRecognizerManager.shared.peakRMS)): '\(trimmed)'")
+            print("[HUD] Dropping transcript failing sanity gate (peakRMS=\(SpeechRecognizerManager.shared.peakRMS))")
             panel.dismissUnlessWorking()
             return
         }
@@ -2386,12 +2394,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func send(_ trimmed: String) {
         SpeechRecognizerManager.shared.expectsAnswer = false
+        WorkWindow.shared.answered()
         commandPanel.show(notice: "")
         commandPanel.show(answer: "")
         if !panel.isVisible { panel.summon(animated: false) }
         panel.transitionTo(state: .thinking(message: trimmed))
 
-        BridgeIPCClient.shared.postTranscript(transcript: trimmed, isFinal: true) { [weak self] ok, spoken in
+        BridgeIPCClient.shared.postTranscript(transcript: trimmed, isFinal: true, typed: lastWasTyped) { [weak self] ok, spoken in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 guard ok || spoken != nil else {
@@ -2897,6 +2906,13 @@ func runSelfTests() -> Int32 {
         let work = WorkWindow.shared
         work.work("Pressing New Note", app: "Notes", window: "Shopping")
         assert(work.isVisible && !work.canBecomeKey, "FAIL: the small window must show, and not take the keyboard")
+        var said: [String] = []
+        work.onAnswer = { said.append($0) }
+        work.orderOut(nil)
+        work.ask("I'm about to press Send. Shall I?")
+        assert(work.isVisible && !work.yesButton.isHidden && !work.noButton.isHidden, "FAIL: a question must show in the small window, with Yes and No")
+        work.noButton.performClick(nil)
+        assert(said == ["No"] && work.yesButton.isHidden, "FAIL: No must be sent once")
         work.orderOut(nil)
         work.end("Done.")
         assert(work.isVisible, "FAIL: the result must show when the work was in the background")

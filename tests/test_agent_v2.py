@@ -281,6 +281,22 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
         task.call("press", {"screen": task.number, "marks": [3]})
         self.assertEqual((agent.tools.done, asked), (["press AXCloseButton"], ["I'm about to close TextEdit: Plans. Shall I?"]))
 
+    def test_talk_in_the_room_is_no_answer_and_goes_nowhere(self):
+        """On Sathvik's Mac it asked aloud, took what someone nearby was saying for the answer, and passed it on to Gemini."""
+        note, talk = window("TextEdit: Plans", mark(3, "Delete", "button")), "okay so tomorrow we could meet Priya at the station"
+        for heard, done, times in ((talk, [], 2), ("yes", ["press Delete"], 1), ("Yes, delete it.", ["press Delete"], 1), ("no", [], 1)):
+            agent, task, asked = self.in_app(note, window("TextEdit: Other"))
+            lines = []
+            agent.log = lines.append
+            agent.ask = lambda question: (asked.append(question), agent.answer(heard, typed=False))
+            text, _ = task.call("press", {"screen": task.number, "marks": [3]})
+            self.assertEqual((agent.tools.done, len(asked)), (done, times), heard)
+            self.assertNotIn("Priya", text + " ".join(lines) + agent.request)
+            self.assertTrue(agent.notes.empty())
+        agent, task, _ = self.in_app(note, window("TextEdit: Other"), answer="make it the second line instead")  # typed, so it is theirs
+        text, _ = task.call("press", {"screen": task.number, "marks": [3]})
+        self.assertIn("THE PERSON ADDED: make it the second line instead", text)
+
     def with_menu(self, *screens, **given):
         agent, task, asked = self.in_app(*screens, **given)
         inside = {(): [{"path": ["View", "Convert"], "checked": False, "more": True}, {"path": ["File", "Open Recent"], "checked": False, "more": True}],
@@ -723,7 +739,7 @@ class TestDisplay(unittest.TestCase):
         agent.show = lambda **what: shown.append(what)
         agent.start("go to example.com")
         agent.thread.join(5)
-        self.assertEqual(shown, [{"text": "Thinking"}, {"text": "Opening example.com"}, {"done": 1.5}])
+        self.assertEqual(shown, [{"text": "Thinking"}, {"text": "Opening example.com", "app": "Chrome", "window": ""}, {"done": 1.5}])
 
     def test_a_slow_panel_does_not_slow_the_task(self):
         sent = []

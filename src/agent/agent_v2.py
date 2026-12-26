@@ -49,6 +49,7 @@ from voice_agent import Stopped, ToolError  # noqa: E402
 
 AGENT, SERVER = "mac-operator", "mac"
 MAX_CALLS, MAX_FAILURES, MAX_LIST, MAX_REMINDERS = 40, 3, 20, 2
+PATIENT_SECONDS = 150  # for an answer when the person is busy in another window
 MAX_FOLLOW_UPS, REMEMBER_SECONDS = 5, 600  # after that, the next task starts a new conversation
 TASK_SECONDS = int(os.environ.get("MAC_AGENT_TASK_SECONDS", "600"))
 SILENT_SECONDS = int(os.environ.get("MAC_AGENT_SILENT_SECONDS", "120"))  # with no sign of life from Antigravity
@@ -290,6 +291,20 @@ def understood(answer):
         return "no"
     small = set("no nope not don't dont do it that this send press yes yeah ok okay please thanks thank you leave wait now but i a the to".split())
     return "change" if len([word for word in words if word not in small]) >= 2 else "no"
+
+
+class Spoken(str):
+    """An answer that came through the microphone, which also hears other people in the room."""
+
+
+SHORT_ANSWER = set("yes yeah yep yup sure ok okay please go ahead do it that this send press of course no nope not don't dont stop cancel never mind "
+                   "nevermind leave wait now thanks thank you i a the to".split())
+
+
+def meant(answer, question):
+    """Whether something spoken is an answer to the question: a few words, all of them of a yes or a no, or from the question itself."""
+    words, asked = (re.findall(r"[^\W_]+(?:'[^\W_]+)?", text.lower().replace("’", "'")) for text in (answer, question))
+    return 0 < len(words) <= 6 and set(words) <= SHORT_ANSWER | set(asked) and bool(set(words) & SHORT_ANSWER - {"it", "that", "this", "now", "you", "i", "a", "the", "to", "of", "course"})
 
 
 TARGET_OPTION, EVERY_APP = "kAXTrustedCheckOptionTargetBundleIdentifier", "kAXTrustedCheckTargetAllApplications"
@@ -1402,7 +1417,7 @@ class AgentV2(v1.VoiceAgent):
 
     def __init__(self, say, ask, tools=None, brain=None, log=print, settle=0.15, show=lambda **what: None):
         """show(text=...) shows what the agent is doing, and show(done=seconds) takes it away again. For the rest, see version 1."""
-        self.show = lambda **what: show(**what, **(self.where() if "text" in what else {}))
+        self.show = lambda **what: show(**{**(self.where() if "text" in what else {}), **what})
         self.task = None
         self.request = ""  # what the person asked for, with all they added since
         self.asking_seconds = 0.0  # spent waiting for the person to answer
@@ -1474,16 +1489,23 @@ class AgentV2(v1.VoiceAgent):
         self.check_stop()  # after emptying, so that a stop pressed just now is not lost
         self.waiting, began = True, time.time()
         try:
-            self.ask(question)
-            answer = self.answers.get(timeout=v1.ANSWER_SECONDS)
+            for _ in range(2):
+                self.ask(question)
+                answer = self.answers.get(timeout=PATIENT_SECONDS if self.tools_in_background() else v1.ANSWER_SECONDS)
+                if not isinstance(answer, Spoken) or meant(answer, question):
+                    break
+                answer = ""  # talk in the room. It goes nowhere: not to Gemini, not into the log
         except queue.Empty:
             answer = ""
         finally:
             self.waiting = False
             self.asking_seconds += time.time() - began
         self.check_stop()
-        self.log(f"[agent] asked: {question} answer: {answer!r}")
+        self.log(f"[agent] asked: {question} answer: {understood(answer) if answer else 'none'}")
         return answer
+
+    def answer(self, text, typed=True):
+        self.answers.put(text if typed else Spoken(text))
 
     def warm(self):
         """Get ready before the first task: the tools, and Antigravity if it can be used."""
@@ -1531,7 +1553,8 @@ class AgentV2(v1.VoiceAgent):
         opens = step.get("app") if step["action"] == "open_app" else getattr(self.tools, "app", "") if step["action"] == "new_document" else ""
         if step["action"] == "open_url" and self.tools_in_background():
             opens = "Google Chrome"
-        self.show(text=doing(step), **({"opens": opens} if opens else {}))  # in the background, the panel gives the front back if this app takes it
+        going = "Chrome" if step["action"] == "open_url" else opens  # where it will be, as the last screen is still the one before
+        self.show(text=doing(step), **({"opens": opens} if opens else {}), **({"app": going, "window": ""} if going else {}))  # in the background, the panel gives the front back if this app takes it
         if step["action"] == "new_document":
             return self.tools.new_document()
         if step["action"] == "menu":
@@ -1546,7 +1569,7 @@ class AgentV2(v1.VoiceAgent):
         """Pass on something the person said during a task. It is never taken as a yes to a question."""
         if not self.busy():
             return False
-        self.log(f"[agent] the person added: {text}")
+        self.log("[agent] the person added something")
         self.notes.put(text)
         return True
 

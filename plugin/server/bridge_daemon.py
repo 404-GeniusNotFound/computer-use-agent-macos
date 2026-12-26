@@ -1680,7 +1680,10 @@ class ChromeBridgeDaemon:
                 if busy:
                     agent.stop()  # it says "Okay, I stopped" itself
             elif agent.waiting:
-                agent.answer(q)
+                if hasattr(agent, "tools_in_background"):
+                    agent.answer(q, typed=payload.get("typed") is True)  # the microphone also hears other people in the room
+                else:
+                    agent.answer(q)
                 reply = ""  # the agent speaks for itself once it has heard the answer
             elif answer := self.small_talk(q):
                 reply = answer

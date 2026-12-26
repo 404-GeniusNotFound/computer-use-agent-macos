@@ -22,6 +22,9 @@ final class WorkWindow: NSPanel {
 
     var onStop: (() -> Void)?
     var onOpenPanel: (() -> Void)?
+    var onAnswer: ((String) -> Void)?
+    private(set) var yesButton: NSButton!
+    private(set) var noButton: NSButton!
     private(set) var closedByPerson = false  // for the task that is running
     private let heading = NSTextField(labelWithString: "")
     private let window_ = NSTextField(labelWithString: "")
@@ -88,7 +91,14 @@ final class WorkWindow: NSPanel {
         let bottom = NSStackView(views: [showButton, button("Open Panel", #selector(openPanel)), NSView(), stopButton])
         bottom.spacing = 6
 
-        let rows = NSStackView(views: [top, window_, step, earlier, bottom])
+        yesButton = button("Yes", #selector(sayYes))
+        noButton = button("No", #selector(sayNo))
+        yesButton.isHidden = true
+        noButton.isHidden = true
+        let answers = NSStackView(views: [noButton, yesButton])
+        answers.spacing = 6
+
+        let rows = NSStackView(views: [top, window_, step, answers, earlier, bottom])
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = 5
@@ -120,6 +130,7 @@ final class WorkWindow: NSPanel {
             steps = []
         }
         hideTimer?.invalidate()
+        answered()
         if steps.last != text { steps.append(text) }
         heading.stringValue = app.isEmpty ? "Working in the background" : "Working in \(app)"
         window_.stringValue = window
@@ -136,6 +147,7 @@ final class WorkWindow: NSPanel {
     func end(_ text: String?) {
         guard running || text != nil else { return }
         running = false
+        answered()
         spinner.stopAnimation(nil)
         stopButton.isHidden = true
         if let text = text, !text.isEmpty {
@@ -148,6 +160,27 @@ final class WorkWindow: NSPanel {
         }
         hideTimer?.invalidate()
         hideTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in self?.orderOut(nil) }
+    }
+
+    /// A question. It comes back for that even if it was closed, because the work can't go on without an answer.
+    func ask(_ question: String) {
+        hideTimer?.invalidate()
+        heading.stringValue = "Mac Agent asks"
+        step.stringValue = question
+        let yesOrNo = question.hasSuffix("Shall I?")  // others are answered in the panel, by typing
+        yesButton.isHidden = !yesOrNo
+        noButton.isHidden = !yesOrNo
+        spinner.stopAnimation(nil)
+        stopButton.isHidden = false
+        refresh()
+        appear()
+    }
+
+    /// The question is over.
+    func answered() {
+        yesButton.isHidden = true
+        noButton.isHidden = true
+        refresh()
     }
 
     /// From the menu, after it was closed.
@@ -188,6 +221,14 @@ final class WorkWindow: NSPanel {
     @objc private func closeIt() {
         closedByPerson = true
         orderOut(nil)
+    }
+
+    @objc private func sayYes() { answer("Yes") }
+    @objc private func sayNo() { answer("No") }
+
+    private func answer(_ text: String) {
+        answered()
+        onAnswer?(text)
     }
 
     @objc private func stopIt() { onStop?() }
