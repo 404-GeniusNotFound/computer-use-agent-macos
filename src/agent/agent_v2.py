@@ -795,6 +795,7 @@ class Task:
         self.sent_to_help = False  # it wanted to give up without reading how it is done
         self.not_right = {}  # boxes on slides that could not be written as asked, and why
         self.drew = False  # a drawing has no words that could prove it
+        self.rubbed = ""  # what the last erasing left or hit, until something was drawn or erased after it
         self.on_slides = ""  # what the slides said when they were read back
         self.repeatable = True  # what was written in an editor can't be done again from a list of controls
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
@@ -1329,6 +1330,7 @@ class Task:
                 raise self.failed(f"{error}\n{self.fresh()}", "I couldn't draw there.") from None
             self.acted += 1
             self.drew = True
+            self.rubbed = ""
             time.sleep(0.3)
         now = tools.in_chrome(tools.chrome.drawing)
         self.seen = tools.look()
@@ -1337,6 +1339,7 @@ class Task:
             came = ("There was nothing drawn in these areas. " if rest is None else "All in these areas is gone. " if not rest else
                     f"NOT erased: {max(1, round(rest * 100))} percent of what was drawn in these areas is still there. Check that the eraser is chosen, and erase again. ")
             came += f"Around them something was hit too, between {around[:2]} and {around[2:]}: draw it again if it should have stayed. " if around else ""
+            self.rubbed = came if rest or around else ""
         return (f"{came}The drawing area now, 64 letters wide and 26 rows high. A dot is the ground; k black, w white, g grey, r red, o orange, y yellow, G green, b blue, c light blue, p purple, "
                 "m pink, n brown:\n" + "\n".join(now) + f"\n{self.show(self.seen, MAX_SCREEN - 2200)}")
 
@@ -1385,6 +1388,9 @@ class Task:
         proof = v1.plain(evidence)
         if self.not_right:
             raise self.failed("Not accepted, because this is not right yet:\n" + "\n".join(self.not_right.values()), "I couldn't write everything on the slides. Please check them.")
+        if self.rubbed:
+            said, self.rubbed = self.rubbed, ""  # only once: it may be as it should be
+            raise Refused(f"Not finished yet. {said}Look at the letters: put it right, or finish again if all is as it should be, and say honestly what is not.")
         if proof and proof in v1.plain(self.on_slides):
             self.evidence = evidence
             return self.end(True, say or "Done.")

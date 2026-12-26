@@ -429,6 +429,8 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
         self.assertIn("NOT erased: 30 percent", task.call("draw", {"erase": [[10, 10, 30, 20]]})[0])
         text = task.call("draw", {"erase": [[10, 10, 30, 20]]})[0]
         self.assertTrue("is gone" in text and "between [40, 30] and [44, 32]" in text, text)
+        self.assertIn("Not finished yet", task.call("finish", {"say": "The hat is gone.", "evidence": ""})[0])
+        self.assertIsNone(task.result)
         for wrong in ([[30, 10, 10, 20]], [[1, 2, 3]], [["a", 1, 2, 3]], "all"):
             self.assertTrue(task.call("draw", {"erase": wrong})[1], wrong)
 
