@@ -82,6 +82,7 @@ IN_FRONT = re.compile(r"\b(?:(?:on|at) my screen|(?:in|on) this (?:window|app|pa
 SETTINGS = re.compile(r"(?:mac(?:os)? )?(?:system )?(?:settings|preferences)", re.I)  # may be opened and read, see settings_refusal
 PRIVATE_SETTINGS = re.compile(r"privacy|security|password|touch id|passkey|login|users|account|family|sharing|wallet|profiles|device management|lock screen|filevault|access", re.I)
 MOVES_AROUND = {"row", "cell", "outlinerow", "statictext", "link", "tab", "radiobutton"}  # in System Settings these open a page and change nothing
+CLEARS_SEARCH = re.compile(r"cancel|search|go back|go forward|AX(?:In|De)crementPage", re.I)  # nor do these
 GLIDE, NEXT_KEY = 0.3, 0.1  # seconds that the cursor takes to a control, and to the next one of a list
 
 SITES = {"youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "google": "https://www.google.com", "whatsapp": "https://web.whatsapp.com",
@@ -268,7 +269,7 @@ def question_for(step, last_typed, seen):
     if not question and step["action"] == "press":
         label = step["target"]["label"].replace("’", "'")
         everything = " ".join([seen["title"], seen["text"]] + [m["label"] for m in seen["marks"]]).replace("’", "'")
-        if seen["title"].startswith("System Settings") and step["target"]["role"].lower().replace(" ", "") not in MOVES_AROUND:
+        if seen["title"].startswith("System Settings") and step["target"]["role"].lower().replace(" ", "") not in MOVES_AROUND and not CLEARS_SEARCH.fullmatch(label.strip()):
             question = f"I'm about to change {label[:60] or 'something'}. Shall I?"
         elif MORE_RISKY.search(label) or AGREE.search(label) and NO_WAY_BACK.search(everything):
             question = f"I'm about to press {label[:60]}. Shall I?"

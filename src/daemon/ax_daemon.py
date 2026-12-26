@@ -19,6 +19,7 @@ import re
 import sys
 import time
 import math
+import itertools
 import json
 import signal
 import socket
@@ -227,7 +228,7 @@ kAXMainAttribute = 'AXMain'
 
 # Pre-interned CFStrings for zero runtime allocations
 _INTERNED_NAMES = [
-    'AXRole', 'AXSubrole', 'AXTitle', 'AXDescription', 'AXValue', 'AXHelp',
+    'AXRole', 'AXSubrole', 'AXTitle', 'AXDescription', 'AXValue', 'AXHelp', 'AXIdentifier',
     'AXChildren', 'AXWindows', 'AXFocusedWindow', 'AXMainWindow',
     'AXPosition', 'AXSize', 'AXEnabled', 'AXFocused',
     'AXPress', 'AXConfirm', 'AXCancel', 'AXShowMenu', 'AXPick',
@@ -255,6 +256,8 @@ if _HAS_NATIVE:
     except Exception:
         _kCFBooleanTrue = None
 
+SETTINGS_SIDEBAR = 'com.apple.settings.sidebar.collectionView'
+FIELD_ROLES = {'AXTextField', 'AXSearchField', 'AXComboBox'}
 INTERACTIVE_ROLES = {
     'AXButton', 'AXTextField', 'AXMenuItem', 'AXPopUpButton', 'AXCell',
     'AXLink', 'AXTab', 'AXCheckBox', 'AXRadioButton', 'AXComboBox',
@@ -576,9 +579,18 @@ class AXDaemon:
         marks_result: List[Dict[str, Any]] = []
         new_cache: Dict[int, Dict[str, Any]] = {}
 
-        def traverse_node(elem, depth: int):
-            if depth > max_depth or len(marks_result) >= max_elements or not elem:
+        numbers = itertools.count(1)
+        looked_at = itertools.count(1)
+        until = time.perf_counter() + 1.5
+
+        def full():
+            """In a long list the search field often comes after everything else, so the rest is still looked through for fields, for a while."""
+            return len(marks_result) >= max_elements + 5 or len(marks_result) >= max_elements and (next(looked_at) > 1500 or time.perf_counter() > until)
+
+        def traverse_node(elem, depth: int, sidebar: bool = False):
+            if depth > max_depth or not elem or full():
                 return
+            wrapper, began = None, len(marks_result)
 
             vals_ref = c_void_p()
             err = _ax.AXUIElementCopyMultipleAttributeValues(elem, _BATCH_ATTR_CFARRAY, 0, byref(vals_ref))
@@ -607,8 +619,20 @@ class AXDaemon:
                     label = title or desc or val_str or subrole
                     is_interactive = (role in INTERACTIVE_ROLES) or bool(label)
 
+                    if role == 'AXOutline' and self._identifier(elem) == SETTINGS_SIDEBAR:
+                        sidebar = True
+                    if len(marks_result) >= max_elements and role not in FIELD_ROLES:
+                        is_interactive = False
+                    if sidebar and role == 'AXButton' and label != subrole:
+                        role = 'AXRow'  # it opens a page and changes nothing, as the rows did before macOS 27
+                        if 'apple' in label.rpartition(', ')[2].casefold():
+                            label = label.rpartition(', ')[2]  # without the person's name, which is in front of it
+                            val_str = ''
+
                     if bw > 2.0 and bh > 2.0 and is_interactive:
-                        mid = len(marks_result) + 1
+                        mid = next(numbers)
+                        if role in ('AXRow', 'AXCell') and not (title or desc or val_str):
+                            wrapper = mid
                         mark_tag = f"[{mid}]"
                         center_pt = [round(bx + bw / 2.0, 1), round(by + bh / 2.0, 1)]
 
@@ -644,17 +668,19 @@ class AXDaemon:
                     _cf.CFRelease(vals_ref.value)
 
             # Recurse children safely keeping parent children_ref retained during iteration
-            if depth < max_depth and len(marks_result) < max_elements:
+            if depth < max_depth and not full():
                 ch_ref = c_void_p()
                 if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS['AXChildren'], byref(ch_ref)) == 0 and ch_ref.value:
                     child_count = _cf.CFArrayGetCount(ch_ref.value)
                     for c_idx in range(child_count):
-                        if len(marks_result) >= max_elements:
+                        if full():
                             break
                         child = _cf.CFArrayGetValueAtIndex(ch_ref.value, c_idx)
                         if child:
-                            traverse_node(child, depth + 1)
+                            traverse_node(child, depth + 1, sidebar)
                     _cf.CFRelease(ch_ref.value)
+            if wrapper:
+                self._name_or_drop(marks_result, new_cache, began)
 
         try:
             traverse_node(root, 0)
@@ -681,6 +707,33 @@ class AXDaemon:
             "count": len(marks_result),
             "elapsed_ms": round(elapsed_ms, 3)
         }
+
+    @staticmethod
+    def _identifier(elem) -> str:
+        """The name that the app's maker gave an element. It is the same in every language."""
+        found = c_void_p()
+        if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS['AXIdentifier'], byref(found)) != 0 or not found.value:
+            return ""
+        try:
+            return _cf_to_str(found.value)
+        finally:
+            _cf.CFRelease(found.value)
+
+    @staticmethod
+    def _name_or_drop(marks: List[Dict[str, Any]], cache: Dict[int, Dict[str, Any]], at: int):
+        """A row or cell without a name of its own only takes the place of something useful in a long list, when what is inside is listed too.
+        A row that has to be pressed itself gets the name of what is inside."""
+        wrapper, inside = marks[at], marks[at + 1:]
+        named = next((m for m in inside if m["title"] and m["title"] != m["subrole"]), None)
+        if inside and (wrapper["role"] == 'AXCell' or named and kAXPressAction in named["actions"]):
+            gone = cache.pop(wrapper["mark_id"], None)
+            if gone and gone.get("ref") and _HAS_NATIVE:
+                _cf.CFRelease(gone["ref"])
+            del marks[at]
+        elif named:
+            wrapper["title"] = named["title"]
+            if wrapper["mark_id"] in cache:
+                cache[wrapper["mark_id"]]["title"] = named["title"]
 
     def _get_actions_for_elem(self, elem) -> List[str]:
         """Extract supported actions from an AXUIElementRef."""

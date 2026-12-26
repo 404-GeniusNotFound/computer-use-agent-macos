@@ -771,6 +771,20 @@ class TestDisplay(unittest.TestCase):
         for figure in ("08:00", "17:30", "26.00", "7.59", "19:00"):
             self.assertNotIn(v2.plain_figure(figure), known, figure)
 
+    def test_nameless_rows_take_no_place_in_a_long_list(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/daemon"))
+        import ax_daemon
+
+        def listed(*rows):
+            marks = [{"mark_id": n, "role": role, "title": title, "subrole": "", "actions": actions} for n, (role, title, actions) in enumerate(rows, 1)]
+            cache = {m["mark_id"]: dict(m) for m in marks}
+            ax_daemon.AXDaemon._name_or_drop(marks, cache, 0)
+            return [(m["role"], m["title"]) for m in marks], sorted(cache)
+        self.assertEqual(listed(("AXRow", "", []), ("AXStaticText", "Futura", [])), ([("AXRow", "Futura"), ("AXStaticText", "Futura")], [1, 2]))
+        self.assertEqual(listed(("AXRow", "", []), ("AXButton", "General", ["AXPress"])), ([("AXButton", "General")], [2]))
+        self.assertEqual(listed(("AXCell", "", []), ("AXStaticText", "Futura", [])), ([("AXStaticText", "Futura")], [2]))
+        self.assertEqual(listed(("AXRow", "", [])), ([("AXRow", "")], [1]))
+
     def test_a_manual_is_known_by_its_name_or_address(self):
         for name, is_one in (("Manual", True), ("https://help.desmos.com/", True), ("Desmos Docs", True), ("Next", False), ("helpful people", False)):
             self.assertEqual(bool(v2.HELP.search(name)), is_one, name)
