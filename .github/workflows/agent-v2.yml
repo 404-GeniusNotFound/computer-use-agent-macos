@@ -2,9 +2,9 @@ name: agent v2
 on:
   push:
     branches: [main]
-    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/mac_app.sh, tests/real_tasks.py, tests/test_saved.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/test_small_talk.py, plugin/server/**, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
+    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/mac_app.sh, tests/real_tasks.py, tests/test_saved.py tests/test_learned.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/test_small_talk.py, plugin/server/**, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
   pull_request:
-    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/mac_app.sh, tests/real_tasks.py, tests/test_saved.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/test_small_talk.py, plugin/server/**, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
+    paths: [src/agent/**, src/daemon/**, bin/start*, tests/mac_*.py, tests/mac_app.sh, tests/real_tasks.py, tests/test_saved.py tests/test_learned.py, tests/test_private.py, src/mcp/server.py, tests/test_second_look.py, tests/second_look/**, tests/fake_agy.py, tests/test_agent_v2.py, tests/test_voice_agent.py, src/voice/**, src/hud/**, bin/build_hud.sh, tests/test_open_ears.py, tests/test_small_talk.py, plugin/server/**, tests/voice_loop.py, tests/mac_apps.py, .github/workflows/agent-v2.yml]
 permissions:
   contents: read
 concurrency:
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_private.py tests/test_saved.py tests/test_second_look.py tests/test_voice_agent.py tests/test_open_ears.py tests/test_small_talk.py
+      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_private.py tests/test_saved.py tests/test_learned.py tests/test_second_look.py tests/test_voice_agent.py tests/test_open_ears.py tests/test_small_talk.py
       - name: Phonon speaks and the open model writes it down
         run: uv run --no-project --python 3.12 tests/voice_loop.py
   mac:
@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_private.py tests/test_saved.py tests/test_second_look.py tests/test_voice_agent.py tests/test_open_ears.py tests/test_small_talk.py
+      - run: uv run --no-project --python 3.12 --with pytest --with numpy pytest -q -rP tests/test_agent_v2.py tests/test_private.py tests/test_saved.py tests/test_learned.py tests/test_second_look.py tests/test_voice_agent.py tests/test_open_ears.py tests/test_small_talk.py
       - name: Phonon speaks and the open model writes it down
         if: matrix.machine == 'macos-latest'  # the speech packages are for Apple silicon
         run: uv run --no-project --python 3.12 tests/voice_loop.py

@@ -15,6 +15,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+os.environ["MAC_AGENT_LEARNED"] = os.path.join(tempfile.mkdtemp(), "learned.json")  # not what it has really learned here
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
 import agent_v2  # noqa: E402
 import web  # noqa: E402

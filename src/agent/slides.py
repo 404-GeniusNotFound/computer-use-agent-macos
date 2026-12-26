@@ -125,23 +125,41 @@ class Slides:
 
     # Writing
 
-    def write(self, box, text):
-        """Put a text in a box in place of what is there, and check it. Raises if it is not right afterwards."""
-        self.before_each()
-        slide = self.read()["slide"]
+    def click(self, name):
+        """Click a box where it is now, and go into it. Returns what the page shows then."""
         self.let_go()
+        now = self.read()
+        while True:  # until the slide holds still
+            before = [(b["id"], b["x"], b["y"]) for b in now["boxes"]]
+            time.sleep(0.1)
+            now = self.read()
+            if before == [(b["id"], b["x"], b["y"]) for b in now["boxes"]]:
+                break
+            self.before_each()
+        box = next((b for b in now["boxes"] if b["id"] == name), None)
+        if not box:
+            raise ChromeError("That box is no longer on the slide.")
         self.point(box["x"], box["y"])
-        page = self.chrome.page.session
         for kind, buttons in (("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)):
-            self.chrome.send("Input.dispatchMouseEvent", page, stop_at_dialog=True, type=kind, x=box["x"], y=box["y"], button="none" if kind == "mouseMoved" else "left",
-                             buttons=buttons, clickCount=0 if kind == "mouseMoved" else 1)
+            self.chrome.send("Input.dispatchMouseEvent", self.chrome.page.session, stop_at_dialog=True, type=kind, x=box["x"], y=box["y"],
+                             button="none" if kind == "mouseMoved" else "left", buttons=buttons, clickCount=0 if kind == "mouseMoved" else 1)
         if self.wait(lambda seen: seen["mode"] in ("box", "writing"), 1.5)["mode"] == "box":
             time.sleep(0.1)
             if self.read()["mode"] == "box":
                 self.key("Enter", "Enter", 13, text="\r")
-        now = self.wait(lambda seen: seen["mode"] == "writing", 1.5)
-        if now["mode"] != "writing" or now["slide"] != slide:
-            raise ChromeError("The cursor did not get into the box, so nothing was written.")
+        return self.wait(lambda seen: seen["mode"] == "writing", 1.5)
+
+    def write(self, box, text):
+        """Put a text in a box in place of what is there, and check it. Raises if it is not right afterwards."""
+        self.before_each()
+        slide = self.read()["slide"]
+        for attempt in range(3):  # a side panel that opens just then moves the slide away under the pointer
+            now = self.click(box["id"])
+            if now["mode"] == "writing" and now["slide"] == slide:
+                break
+            if now["slide"] != slide or attempt == 2:
+                raise ChromeError("The cursor did not get into the box, so nothing was written.")
+        page = self.chrome.page.session
         others = {b["id"]: b["text"] for b in now["boxes"] if b["id"] != box["id"]}
         steps = 1
         if text_of(box):

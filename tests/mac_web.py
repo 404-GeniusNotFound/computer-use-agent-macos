@@ -4,6 +4,7 @@ It prints how long each step took.
 
     MAC_AGENT_HEADLESS=1 MAC_AGENT_CHROME_PROFILE=$(mktemp -d) MAC_AGENT_CHROME_PORT=9444 python3 tests/mac_web.py
 """
+import os
 import re
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+os.environ["MAC_AGENT_LEARNED"] = os.path.join(tempfile.mkdtemp(), "learned.json")  # not what it has really learned here
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
 import agent_v2  # noqa: E402
 import saved  # noqa: E402

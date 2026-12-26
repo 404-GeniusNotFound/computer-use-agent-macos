@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
+os.environ["MAC_AGENT_LEARNED"] = os.path.join(tempfile.mkdtemp(), "learned.json")  # not what it has really learned here
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import agent_v2  # noqa: E402

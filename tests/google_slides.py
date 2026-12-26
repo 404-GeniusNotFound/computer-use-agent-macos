@@ -4,13 +4,16 @@ without the cursor in a box selects every box, and each word is drawn by itself.
 
     MAC_AGENT_HEADLESS=1 MAC_AGENT_CHROME_PROFILE=$(mktemp -d) MAC_AGENT_CHROME_PORT=9448 python3 tests/google_slides.py
 """
+import os
 import re
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+os.environ["MAC_AGENT_LEARNED"] = os.path.join(tempfile.mkdtemp(), "learned.json")  # not what it has really learned here
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
 import agent_v2  # noqa: E402
 
@@ -26,7 +29,8 @@ function draw(){
   pages.replaceChildren();
   const s=el(pages,'g',{id:'editor-'+slides[at][0]});
   [1,0].forEach(i=>{ const text=slides[at][1][i]; if(text===null||text===undefined) return;   // the order on the page is not the order on the slide
-    const g=el(s,'g',{id:`editor-${slides[at][0]}_i${i}`}); g.onmousedown=e=>{e.preventDefault();box=i;writing=text!=='';all=false;draw()};
+    const g=el(s,'g',{id:`editor-${slides[at][0]}_i${i}`}); g.onmousedown=e=>{e.preventDefault(); if(PANEL){PANEL=false;pages.style.marginLeft='420px';return} // a side panel opens just then, and the slide moves away
+      box=i;writing=text!=='';all=false;draw()};
     el(g,'rect',{x:20,y:20+i*150,width:500,height:100,fill:'#eee'});
     (text||HINT[i]).split('\\n').forEach((line,l)=>{ const c=el(el(g,'g',{id:g.id+'-paragraph-'+l}),'g',{class:'sketchy-text-content-text'}); line.split(' ').forEach((w,n)=>el(c,'text',{x:30+n*70,y:50+i*150+l*20},w)); }); });
   film.innerHTML=slides.map((x,n)=>`<span id="filmstrip-slide-${n}-${x[0]}">${n+1} </span>`).join('');
@@ -42,7 +46,7 @@ addEventListener('keydown',e=>{ if(e.target.tagName==='INPUT'){ if(e.key==='Ente
   else if(k==='z'&&command&&undo.length) [slides,at,box,writing]=JSON.parse(undo.pop());
   else if(k==='Backspace'&&all){ keep(); if(writing) slides[at][1][box]=''; else slides[at][1]=[null,null]; all=false }
   draw(); if(document.activeElement!==keys) keys.focus() });
-let TRAP=location.hash==='#trap'; draw(); keys.focus();
+let TRAP=location.hash==='#trap', PANEL=location.hash==='#panel'; draw(); keys.focus();
 </script>"""
 
 
@@ -119,6 +123,10 @@ def main():
         text = do(task, slides=[{"slide": 1, "texts": ["Lost", "Kept"]}], then_say="Done.")
         assert "NOT all right yet" in text and "box 2: Kept" in text and task.result is None, text
         do(task, slides=[{"slide": 1, "texts": ["Lost"]}], then_say="Done.")
+        assert task.result == (True, "Done."), task.result
+
+        task = begin("Create a presentation", base + "?panel#panel")
+        do(task, slides=[{"slide": 1, "texts": ["Water", "Kept"]}], then_say="Done.")
         assert task.result == (True, "Done."), task.result
         print("OK")
     finally:

@@ -101,6 +101,13 @@ class TestSeeingAndShowing(unittest.TestCase):
         tools, _ = self.around('ASN:0x0-0x2-"Terminal": ASN:0x0-0x4-"1Password": ASN:0x0-0x3-"Notes":')
         self.assertEqual(tools.app, "Notes")  # not a terminal and not a password app
 
+    def test_looking_around_does_not_lose_its_own_tab_in_the_persons_chrome(self):
+        tools = v2.Tools()
+        tools.surface, tools.app, tools.chrome = "web", "Chrome", tools.own_tab
+        with patch.object(tools, "apps_in_order", return_value=["Google Chrome", "Notes"]):
+            tools.look_around()
+        self.assertEqual((tools.surface, tools.app, tools.chrome), ("web", "Chrome", tools.own_tab))
+
     def test_a_closed_chrome_folder_is_not_taken_for_a_switch_that_is_off(self):
         tools = v2.Tools()
         with patch.object(v2.web.Path, "read_text", side_effect=PermissionError(1, "Operation not permitted")):
