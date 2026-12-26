@@ -1545,7 +1545,11 @@ The tools of the "{SERVER}" server:
             if self.server:
                 self.server.close()
             if self.folder:
-                self.folder.cleanup()
+                for _ in range(20):  # a killed helper or another thread may put one more file in while it is emptied
+                    self.folder.cleanup()
+                    if not os.path.exists(self.folder.name):
+                        break
+                    time.sleep(0.05)
             self.process = self.server = self.folder = None
 
 
