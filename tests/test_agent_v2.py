@@ -413,6 +413,30 @@ class TestWhichProgram(unittest.TestCase):
             self.assertEqual(AXDaemon.get_pid_for_name(SimpleNamespace(_pids={}), "Calculator"), 52)
 
 
+    def test_an_app_that_is_not_open_is_never_replaced_by_the_one_in_front(self):
+        from daemon import ax_daemon
+        daemon = SimpleNamespace(mock=False, get_pid_for_name=lambda name: 0, get_frontmost_app_info=lambda: (99, "Claude"))
+        self.assertEqual(ax_daemon.AXDaemon.resolve_target_window(daemon, "ColorSync Utility")[:3], (0, "ColorSync Utility", None))
+
+    def test_a_number_that_another_program_has_now_and_a_name_inside_another_name_do_not_count(self):
+        from daemon import ax_daemon
+        programs = {41: "/Applications/Claude.app/Contents/MacOS/Claude", 52: "/Applications/Xcode.app/Contents/MacOS/Xcode", 53: "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"}
+        with patch.object(ax_daemon, "program_of", programs.get), patch.object(
+                ax_daemon.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0, "52\n53\n" if command[1] == "-i" else "", "")):
+            known = SimpleNamespace(_pids={"Code": (41, "/Applications/Code.app/Contents/MacOS/Code")})
+            self.assertEqual(ax_daemon.AXDaemon.get_pid_for_name(known, "Code"), 53)
+            self.assertEqual(known._pids, {"Code": (53, programs[53])})
+
+    def test_a_private_app_is_not_read_under_another_name(self):
+        for program, readable in (("Claude", False), ("iTerm", False), ("System Settings", True), ("Notes", True)):
+            tools = v2.Tools()
+            with patch.object(v2.v1.Tools, "call", lambda self, name, **_: ({"structuredContent": {"program": program, "marks": []}}, "")):
+                if readable:
+                    tools.call("inspect_ui", app_name="Notes")
+                else:
+                    self.assertRaises(v2.ToolError, tools.call, "inspect_ui", app_name="Notes")
+
+
 class TestChecks(unittest.TestCase):
     def test_a_risky_press_needs_a_yes(self):
         for answer, sent in (("yes please", True), ("no", False), ("what", False), ("", False)):

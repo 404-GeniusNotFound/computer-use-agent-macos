@@ -572,6 +572,9 @@ class Tools(v1.Tools):
         try:
             answer = super().call(name, **arguments)
             if name == "inspect_ui":
+                program = (answer[0].get("structuredContent") or {}).get("program") or ""
+                if not SETTINGS.fullmatch(program) and (v1.BLOCKED_APPS.search(program) or MORE_BLOCKED_APPS.search(program)):
+                    raise ToolError(f"{arguments.get('app_name')} is not an app that I may read.")  # whatever name it was asked for by
                 self.places = {m["mark_id"]: m.get("center") for m in (answer[0].get("structuredContent") or {}).get("marks", [])}
             return answer
         except (OSError, ValueError):

@@ -1533,7 +1533,7 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                                 )
                             }
                         ],
-                        "structuredContent": {"window_title": som_res.get("window_title") or "", "marks": marks}
+                        "structuredContent": {"window_title": som_res.get("window_title") or "", "program": som_res.get("program") or "", "marks": marks}
                     }
             except Exception:
                 pass

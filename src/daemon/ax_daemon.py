@@ -266,6 +266,20 @@ if _HAS_NATIVE:
 
 
 
+def program_of(pid: int) -> str:
+    """The path of the program that runs under this number, or ''."""
+    if not pid or sys.platform != "darwin":
+        return ""
+    path = ctypes.create_string_buffer(4096)
+    return path.value.decode("utf-8", "replace") if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(int(pid), path, len(path)) > 0 else ""
+
+
+def app_of(program: str) -> str:
+    """The name of the app that a program belongs to."""
+    found = re.search(r"/([^/]+)\.app/Contents/", program)
+    return found[1] if found else os.path.basename(program)
+
+
 def can_be_typed(text: str) -> bool:
     """Short text of plain characters. Return, Tab, Escape and the like are keys that do something, and never part of it."""
     return 0 < len(text) <= 80 and text.isprintable()
@@ -356,7 +370,7 @@ class AXDaemon:
         # RAM Cache for indexed marks: mark_id -> {ref, pid, bounds, center, role, title, ...}
         self._mark_cache: Dict[int, Dict[str, Any]] = {}
         self._cache_lock = threading.Lock()
-        self._pids: Dict[str, int] = {}
+        self._pids: Dict[str, Tuple[int, str]] = {}  # with the program, to notice when the number belongs to another one
         self._last_index_time: float = 0.0
         self._last_app_name: str = ""
         self._last_pid: int = 0
@@ -397,15 +411,11 @@ class AXDaemon:
         """Resolve PID for application by name."""
         if not app_name:
             return 0
-        known = self._pids.get(app_name)
+        known, program = self._pids.get(app_name, (0, ""))
         if known:
-            try:
-                os.kill(known, 0)
+            if program and program_of(known) == program:  # macOS gives the number of a closed app to another one some time later
                 return known
-            except PermissionError:
-                return known
-            except OSError:
-                del self._pids[app_name]
+            del self._pids[app_name]
         # The program inside the app comes first. The name alone also fits helpers, such as CalendarAgent for Calendar.
         exact = re.escape(app_name)
         inside = f'/{exact}\\.app/Contents/MacOS/'
@@ -417,9 +427,11 @@ class AXDaemon:
                     found = [line.split()[0] for line in listed.splitlines() if re.search(inside, line)]
             except (OSError, subprocess.SubprocessError):
                 continue
+            if search[0] == '-i':  # a part of a name must be a word of the app's name: Visual Studio Code for Code, and not Xcode
+                found = [one for one in found if re.search(rf"(?<!\w){exact}(?!\w)", app_of(program_of(int(one))), re.I)]
             if found:
-                self._pids[app_name] = int(found[0])
-                return self._pids[app_name]
+                self._pids[app_name] = int(found[0]), program_of(int(found[0]))
+                return int(found[0])
         return 0
 
     def resolve_target_window(self, app_name: Optional[str] = None, pid: Optional[int] = None) -> Tuple[int, str, Any, Any, str, List[float]]:
@@ -433,11 +445,12 @@ class AXDaemon:
         if not target_pid and target_name:
             target_pid = self.get_pid_for_name(target_name)
 
+            if not target_pid and not self.mock:
+                return (0, target_name, None, None, "", [0, 0, 0, 0])  # never the app in front instead: it may be a private one
+
         if not target_pid:
-            front_pid, front_name = self.get_frontmost_app_info()
-            target_pid = front_pid
-            if not target_name:
-                target_name = front_name
+            target_pid, front_name = self.get_frontmost_app_info()
+            target_name = target_name or front_name
 
         if not target_pid or self.mock:
             return (target_pid or 1234, target_name or "MockApp", None, None, "Mock Window", [0, 0, 1024, 768])
@@ -581,9 +594,9 @@ class AXDaemon:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return {
                 "ok": False,
-                "error": f"Failed to resolve target process for app='{app_name}' or pid='{pid}'" if not target_pid
+                "error": f"{app_name or 'The app'} is not open." if not target_pid
                          else f"{resolved_name} did not answer in time. It may be busy or asleep.",
-                "silent": bool(target_pid),
+                "silent": bool(target_pid or app_name),
                 "elapsed_ms": round(elapsed_ms, 3),
                 "marks": []
             }
@@ -719,6 +732,7 @@ class AXDaemon:
             "ok": True,
             "pid": target_pid,
             "app_name": resolved_name,
+            "program": app_of(program_of(target_pid)),
             "window_title": win_title,
             "bounds": win_bounds,
             "marks": marks_result,
@@ -1059,7 +1073,7 @@ class AXDaemon:
 
         # Path 2: Actuate by direct (x, y) coordinates & pid
         if x is not None and y is not None:
-            target_pid = pid or self._last_pid or self.get_frontmost_app_info()[0]
+            target_pid = pid or (self.get_pid_for_name(app_name) if app_name and not self.mock else self._last_pid or self.get_frontmost_app_info()[0])
             if target_pid:
                 self.ensure_app_frontmost(app_name=app_name, pid=target_pid)
             if target_pid:
