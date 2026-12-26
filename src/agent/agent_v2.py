@@ -1423,9 +1423,12 @@ The tools of the "{SERVER}" server:
         self.start()
         self.task_ended(False)
         self.trouble = ""
+        process = self.process
+        if process is None:  # closed meanwhile
+            raise RuntimeError("Antigravity was closed.")
         try:
-            self.process.stdin.write(json.dumps({"event": "user", "message": {"role": "user", "content": text}}) + "\n")
-            self.process.stdin.flush()
+            process.stdin.write(json.dumps({"event": "user", "message": {"role": "user", "content": text}}) + "\n")
+            process.stdin.flush()
         except (OSError, ValueError):
             raise self.problem() from None
 

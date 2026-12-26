@@ -35,7 +35,8 @@ class Secrets(unittest.TestCase):
         began = time.time()
         for text in ("a" * 200_000, "a.b-" * 50_000, "KEY " * 50_000, "1 " * 100_000, "password " * 20_000, "\n" * 100_000):
             private.mask(text)
-        self.assertLess(time.time() - began, 5)
+        # Half a second on an ordinary computer, 5.4 s once on GitHub's busy Intel Mac. A pattern that begins with a wildcard takes 45 s or more on either.
+        self.assertLess(time.time() - began, 20)
 
     def test_screens(self):
         def seen(title, *marks):
