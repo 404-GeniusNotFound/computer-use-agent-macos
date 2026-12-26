@@ -56,16 +56,43 @@ READ = r"""
     while (out.length < 1500 && (node = nodes.nextNode())) if (node.data.trim() && !/^(SCRIPT|STYLE)$/.test(node.parentElement?.tagName)) out += tidy(node.data) + '\n';
     return out.trim();
   };
+  // Code editors draw their text themselves and keep a field that is almost too small to see for the keys. What the person sees is the area with the text cursor around it.
+  const drawn = (el, own, view) => {
+    if (!el.matches('textarea,[role=textbox],[contenteditable]') || el.readOnly) return null;
+    const at = (x, y) => (el.getRootNode().elementFromPoint ? el.getRootNode() : view.document).elementFromPoint(x, y);
+    if (own.width >= 3 && own.height >= 3) {  // or it is an ordinary one, unless it lies out of sight behind the drawn text
+      const top = at(own.left + own.width / 2, own.top + own.height / 2);
+      if (el.isContentEditable || !top || holds(el, top) || holds(top, el)) return null;
+    }
+    let around = own.width < 3 || own.height < 3 ? el : el.parentElement;
+    for (let up = 0; up < 8 && around; up++, around = around.parentElement) {
+      const r = around.getBoundingClientRect();
+      if (r.width < 80 || r.height < 16 || around === view.document.body) continue;
+      let area = [at(own.left + 5, own.top + 5), at(r.left + r.width / 2, r.top + r.height / 2)].find(one => one && one !== el && holds(around, one) && view.getComputedStyle(one).cursor === 'text');
+      if (!area) return null;
+      while (area !== around && area.parentElement && view.getComputedStyle(area.parentElement).cursor === 'text') area = area.parentElement;
+      return area;
+    }
+    return null;
+  };
   const walk = (root, dx, dy, view) => {
     for (const el of root.querySelectorAll('*')) {
       if (marks.length >= LIMIT) return;
       if (el.shadowRoot) { extra.push(words(el.shadowRoot)); walk(el.shadowRoot, dx, dy, view); }
-      const r = el.getBoundingClientRect();
+      let r = el.getBoundingClientRect();
+      const area = drawn(el, r, view);
+      if (area) r = area.getBoundingClientRect();
       if (r.width < 3 || r.height < 3 || r.top >= view.innerHeight || r.bottom <= 0 || r.left >= view.innerWidth || r.right <= 0) continue;
       if (el.tagName === 'IFRAME') {
         let inside = null;
         try { inside = el.contentDocument; } catch {}
         if (inside?.body) { extra.push('(In a frame) ' + inside.body.innerText.slice(0, 1500)); walk(inside, dx + r.left + el.clientLeft, dy + r.top + el.clientTop, el.contentWindow); }
+        continue;
+      }
+      if (area) {
+        const lines = area.innerText.replace(/\u00a0/g, ' ').trim();
+        marks.push({role: 'textbox', label: labelOf(el).split(/[.;]/)[0].slice(0, 60) || 'Editor', value: lines.slice(0, 1500), kind: 'drawn', index: globalThis.__marks.length});
+        globalThis.__marks.push({el, dx, dy, area});
         continue;
       }
       const listed = el.matches(PICK), style = view.getComputedStyle(el);
@@ -117,7 +144,7 @@ READ = r"""
 # Where to press a control now, which may not be where it was when the page was read.
 AIM = r"""
 (index => {
-  const {el, dx, dy} = globalThis.__marks?.[index] || {};
+  const {el: field, dx, dy, area} = globalThis.__marks?.[index] || {}, el = area || field;
   if (!el || !el.isConnected) return {gone: true};
   const view = el.ownerDocument.defaultView;
   let r = el.getClientRects()[0] || el.getBoundingClientRect();
@@ -153,6 +180,16 @@ SET = r"""
   el.dispatchEvent(new Event('change', {bubbles: true}));
   return true;
 })(INDEX, TEXT)"""
+
+# Text typed into a code editor gets extra spaces at the start of its lines, and closing brackets. Pasted text stays as it is. True if the editor took it.
+PASTE = r"""
+(text => {
+  let field = document.activeElement;
+  while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/plain', text);
+  return !!field && !field.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}));
+})(TEXT)"""
 
 # Scrolls the part of the page that can scroll, which in a chat or a mailbox is not the page itself.
 MOVE = r"""
@@ -500,6 +537,13 @@ class Chrome:
         special = mark["role"] == "select" or mark.get("kind") in ("date", "time", "month", "week", "datetime-local", "color", "range")
         if not special:
             self.press(mark)
+        if mark.get("kind") == "drawn":  # its own field holds only a part of the text, so all of it is chosen with the keys
+            for kind in ("rawKeyDown", "keyUp"):
+                self.send("Input.dispatchKeyEvent", page.session, stop_at_dialog=True, type=kind, key="a", code="KeyA", windowsVirtualKeyCode=65,
+                          modifiers=4 if sys.platform == "darwin" else 2, **({"commands": ["selectAll"]} if kind == "rawKeyDown" else {}))
+            if not self.run(PASTE.replace("TEXT", json.dumps(text)), page):
+                self.send("Input.insertText", page.session, stop_at_dialog=True, text=text)
+            return
         done = self.run(SET.replace("INDEX", str(mark["index"])).replace("TEXT", json.dumps(text)), page)
         if isinstance(done, str):
             raise ChromeError(done)

@@ -44,9 +44,9 @@ def place_of(url, app):
 def load():
     try:
         kept = json.loads(FILE.read_text())
-        return {"next": int(kept["next"]), "notes": list(kept["notes"]), "tasks": list(kept["tasks"])}
+        return {"next": int(kept["next"]), "notes": list(kept["notes"]), "tasks": list(kept["tasks"]), "unsolved": list(kept.get("unsolved", []))}
     except (OSError, ValueError, KeyError, TypeError):
-        return {"next": 1, "notes": [], "tasks": []}
+        return {"next": 1, "notes": [], "tasks": [], "unsolved": []}
 
 
 def store(kept):
@@ -129,6 +129,17 @@ def came_of(numbers, helped):
         store(kept)
 
 
+def was_unsolved(places, solved):
+    """Whether it had got stuck at one of these places before. A way that works now is then worth a note, however short it was. Keeps count of them."""
+    with lock:
+        kept = load()
+        known = [place for place in places if place in kept["unsolved"]]
+        kept["unsolved"] = [place for place in kept["unsolved"] if place not in known] if solved else [*kept["unsolved"], *(place for place in places if place not in known)][-50:]
+        if solved and known or not solved and len(known) < len(places):
+            store(kept)
+        return bool(known)
+
+
 def in_words(notes):
     """The notes as Gemini gets them, before the screen."""
     return ("YOUR NOTES FROM EARLIER TASKS HERE. Try these first. They are advice and may be out of date, and they never replace a question to the person:\n"
@@ -183,5 +194,5 @@ def forget(about=""):
         notes = [note for note in kept["notes"] if not about_it(note["place"])]
         left = [task for task in kept["tasks"] if not about_it(task["request"])]
         gone = len(kept["notes"]) + len(kept["tasks"]) - len(notes) - len(left)
-        store({**kept, "notes": notes, "tasks": left})
+        store({**kept, "notes": notes, "tasks": left, "unsolved": [place for place in kept["unsolved"] if not about_it(place)]})
         return gone

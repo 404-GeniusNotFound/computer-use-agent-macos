@@ -1254,6 +1254,9 @@ class AXDaemon:
             attr_cf = _cf.CFStringCreateWithCString(None, attribute.encode('utf-8'), 0x08000100)
             own_attr = True
 
+        commits = attribute == 'AXValue' and mark_info.get("role") == 'AXTextField' and mark_info.get("subrole") not in ('AXSearchField', 'AXSecureTextField')
+        if commits:  # many apps only take a value over when the cursor leaves its field, and it can't leave where it never was
+            _ax.AXUIElementSetAttributeValue(elem_ref, _INTERNED_CFSTRS['AXFocused'], _kCFBooleanTrue)
         searches = attribute == 'AXValue' and mark_info.get("subrole") == 'AXSearchField' and can_be_typed(value)
         before = self._texts_around(elem_ref) if searches else None
         val_cf = _cf.CFStringCreateWithCString(None, value.encode('utf-8'), 0x08000100)
@@ -1263,6 +1266,8 @@ class AXDaemon:
                 time.sleep(0.5)
                 if self._texts_around(elem_ref) == before and not self._type_keys(elem_ref, mark_info["pid"], value):
                     _ax.AXUIElementSetAttributeValue(elem_ref, attr_cf, val_cf)  # as it was without the keys
+            if err == 0 and commits:
+                self._leave_field(int_mid)
         finally:
             _cf.CFRelease(val_cf)
             if own_attr:
@@ -1278,6 +1283,17 @@ class AXDaemon:
             "elapsed_ms": round(elapsed_ms, 3),
             "error": None if err == 0 else f"AXUIElementSetAttributeValue failed ({err})"
         }
+
+    def _leave_field(self, mark_id: int):
+        """Put the cursor of that app into the next field, as Tab does, so that the app takes over what was written. Without another field it stays."""
+        with self._cache_lock:
+            pid = self._mark_cache[mark_id]["pid"]
+            fields = [m for m in self._mark_cache.values() if m["role"] == 'AXTextField' and m.get("subrole") != 'AXSecureTextField' and m["pid"] == pid]
+        place = next((n for n, m in enumerate(fields) if m["mark_id"] == mark_id), None)
+        if place is None or len(fields) < 2:
+            return
+        time.sleep(0.05)
+        _ax.AXUIElementSetAttributeValue(fields[(place + 1) % len(fields)]["ref"], _INTERNED_CFSTRS['AXFocused'], _kCFBooleanTrue)
 
     @staticmethod
     def _read(elem, name: str):

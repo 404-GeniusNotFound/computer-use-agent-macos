@@ -124,6 +124,19 @@ def test_an_explanation_is_kept_until_it_works_and_the_same_request_is_not_one()
     assert "Press the big button" in note["text"] and "eggs" not in note["text"] and not agent.explained
 
 
+def test_what_works_after_it_was_stuck_is_worth_a_note_even_if_it_was_short():
+    page = ("open_url", {"url": "https://www.example.com/list"})
+    stuck, done = ("ask_to_teach", {"say": "How?"}), ("finish", {"say": "Milk is there.", "evidence": "Milk"})
+    own = learned.add("example.com", NOTE)
+    agent_with(Gemini(page, ("press", {"on": "Add"}), stuck), SHOP, ADDED).run("Look for milk in my list")
+    assert learned.load()["unsolved"] == ["example.com"] and learned.load()["notes"][0]["hurt"] == 0 and own["hurt"] == 0  # it got as far as the note reaches
+    first, second = (agent_with(Gemini(page, done), SHOP) for _ in range(2))
+    first.run("Is milk in my list of today")
+    assert [task["worked"] for task in first.to_think_over] == [True] and learned.load()["unsolved"] == []
+    second.run("Is milk in my list of today")
+    assert not second.to_think_over
+
+
 def test_never_mind_ends_the_lesson():
     agent = agent_with(Gemini(("ask_to_teach", {"say": "How?"})))
     agent.run("Add milk to my list")

@@ -1003,6 +1003,8 @@ class Task:
         step["direction"] = direction
         if action == "type" and step["target"]["role"].lower().replace(" ", "") == "textarea":  # elsewhere a line break could send something
             step["text"] = "\n".join(" ".join(line.split()) for line in str(fields["text"]).strip().splitlines())
+        if action == "type" and step["target"].get("kind") == "drawn":  # code: its spaces mean something, and it is pasted, so a line break sends nothing
+            step["text"] = "\n".join(line.rstrip() for line in str(fields["text"]).expandtabs(4).strip("\r\n").splitlines())
         if step["target"] and chosen_from is not self.seen:
             label, step["target"] = step["target"]["label"], v1.same_control(step["target"], self.seen)
             if step["target"] is None:
@@ -1858,10 +1860,11 @@ class AgentV2(v1.VoiceAgent):
             self.lesson = (time.time(), self.lesson[1] if self.lesson else request, (self.lesson[2] if self.lesson else "") or (task.places[-1] if task.places else ""))
         else:
             self.lesson, self.explained = None, []
-        if task.acted and task.used and not task.declined:
+        if task.acted and task.used and not task.declined and not task.stuck:  # that it got stuck further on says nothing about the notes that brought it there
             learned.came_of(task.used, worked and task.trouble < 3)
         read_how = any(HELP.search(name) for name in task.titles) or any(HELP.search(step.get("url") or step.get("label") or "") and not EDITOR.match(step.get("url") or "") for step in task.record)  # or it would read it again next time
-        if task.places and (task.trouble or person.strip() or task.calls >= 6 and task.acted or read_how and worked or learned.FIGURE_OUT.search(request)):
+        at_last = task.places and (worked or task.stuck) and learned.was_unsolved(task.places[-1:], worked) and worked
+        if task.places and (at_last or task.trouble or person.strip() or task.calls >= 6 and task.acted or read_how and worked or learned.FIGURE_OUT.search(request)):
             self.to_think_over = [*self.to_think_over[-2:], {"request": private.mask(request), "worked": worked, "trail": task.trail[-40:], "places": task.places,
                                                              "used": task.used, "read": task.read, "said": person, "kept": 0}]
 

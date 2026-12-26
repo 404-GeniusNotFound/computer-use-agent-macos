@@ -28,6 +28,11 @@ PAGES = {
     "/slower": START + "<p>Here at last</p>",
     "/shelf": START + """<a href=/slower title="The Road to Little Dribbling: More Notes">The Road to Little ...</a><p style="height:3000px">£23.21</p>""",
     "/chat": START + "<h1>Chat</h1><div style='height:300px;overflow-y:auto'>" + "".join(f"<button style='display:block'>Message {n}</button>" for n in range(60)) + "</div>",
+    # A code editor: what is seen is drawn, and the keys go to a field too small to see
+    "/drawn": START + """<div style="position:relative;width:400px;height:120px;cursor:text" onclick="k.focus()"><textarea id=k aria-label="Diagram code"
+        style="position:absolute;width:1px;height:1px;border:0;padding:0;resize:none;overflow:hidden"></textarea><pre id=v>graph TD</pre></div><p id=r></p><script>
+        const show=t=>{v.textContent=t;r.textContent='Lines '+t.split('\\n').map(l=>'<'+l.replace(/ /g,'_')+'>').join('')};let all=false;
+        k.onkeydown=e=>{if(e.key==='a'&&(e.ctrlKey||e.metaKey))all=true};k.onpaste=e=>{e.preventDefault();const t=e.clipboardData.getData('text/plain');show(all?t:v.textContent+t);all=false}</script>""",
     "/short": START + """<input aria-label=Code maxlength=3><button onclick="void 0">Dead</button>""",
     # What makes real websites hard: new tabs, questions from the page, frames, web components, lists of choices and dates
     "/hard": START + """<h1>Order</h1><a href=/long target=_blank>Terms</a>
@@ -135,6 +140,8 @@ def main():
         step("open_url", "Weight: Weight 204 g\nwater resistance: MoreWater resistance IP68 (in a part that is folded up now)\nprice: not on this page", url=f"{base}/specs?2", find=["Weight", "water resistance", "price"])
         step("find", "price: not on this page", words=["price", "water resistance"])
         step("find", "(in a part that is folded up now)", words=["water resistance"])
+        step("open_url", "Diagram code", url=f"{base}/drawn")
+        step("type", "Lines <A><__B>", screen=task.number, mark=number("Diagram code"), text="A\n  B")
         step("open_url", "Empty", url=f"{base}/editor")
         step("editor", "Return could send", wrong=True, items=[{"key": "Enter"}])
         step("editor", "7 ArrowRight", items=[{"text": "7"}, {"key": "ArrowRight"}])
