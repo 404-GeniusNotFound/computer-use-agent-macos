@@ -109,6 +109,7 @@ READ = r"""
     if (full !== shown && full.length < 300) text = text.replace(shown, () => full);
   }
   return {url: location.href, title: document.title, text: [text, ...extra.filter(Boolean)].join('\n').slice(0, 6000), marks,
+    focus: document.activeElement && document.activeElement !== document.body ? [...document.querySelectorAll(document.activeElement.tagName)].indexOf(document.activeElement) + document.activeElement.tagName : '',
     busy: document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].some(e => e.getClientRects().length)};
 })()"""
 
@@ -489,9 +490,23 @@ class Chrome:
                 self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE)
             return
         page = self.page
+        if self.quiet and self.may_ask_to_leave(page):
+            # "Leave page?" would bring Chrome to the front. So the page stays as it is, and the new one gets a window of its own, as a tab behind another stands still.
+            target = self.send("Target.createTarget", url=url, background=True, newWindow=True)["targetId"]
+            with self.news:
+                self.news.wait_for(lambda: any(one.target == target for one in self.tabs()), timeout=PATIENCE)
+                self.current = next((one.session for one in self.tabs() if one.target == target), self.current)
+            return
         answer = self.send("Page.navigate", page.session, stop_at_dialog=True, url=url)
         if answer.get("errorText") and answer["errorText"] != "net::ERR_ABORTED":  # aborted means that it became a download
             raise ChromeError(f"{url} could not be opened ({answer['errorText'].removeprefix('net::ERR_').replace('_', ' ').lower()}).")
+
+    def may_ask_to_leave(self, page):
+        """A page can only ask that after something was pressed or typed in it."""
+        try:
+            return bool(self.run("navigator.userActivation?.hasBeenActive", page))
+        except ChromeError:
+            return False
 
     def move(self, direction):
         page = self.page

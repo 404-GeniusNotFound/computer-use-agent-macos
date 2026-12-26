@@ -88,6 +88,8 @@ def main():
     try:
         step("open_url", "Tickets cost 7", url=f"http://127.0.0.1:{site.server_port}/")
         step("type", "Asha", screen=task.number, mark=number("name"), text="Asha")
+        step("open_url", "Tickets cost 7", url=f"http://127.0.0.1:{site.server_port}/?again")  # away from a page that was typed in
+        step("type", "Asha", screen=task.number, mark=number("name"), text="Asha")
         step("open_app", "Calculator", app="Calculator")
         step("press", "84", screen=task.number, marks=[number(*names) for names in KEYS])
         step("menu", "View > Scientific", app="Calculator")

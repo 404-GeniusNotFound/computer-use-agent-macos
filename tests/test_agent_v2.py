@@ -741,6 +741,19 @@ class TestDisplay(unittest.TestCase):
         agent.thread.join(5)
         self.assertEqual(shown, [{"text": "Thinking"}, {"text": "Opening example.com", "app": "Chrome", "window": ""}, {"done": 1.5}])
 
+    def test_a_manual_is_known_by_its_name_or_address(self):
+        for name, is_one in (("Manual", True), ("https://help.desmos.com/", True), ("Desmos Docs", True), ("Next", False), ("helpful people", False)):
+            self.assertEqual(bool(v2.HELP.search(name)), is_one, name)
+
+    def test_return_that_only_moves_the_cursor_is_not_a_failure(self):
+        for there, wrong in (("4TEXTAREA", False), ("3TEXTAREA", True)):
+            cell = mark(1, "Search", "textbox")
+            _, task, _ = begin(screen(cell) | {"focus": "3TEXTAREA"}, screen(cell | {"value": "2"}) | {"focus": "3TEXTAREA"}, screen(cell | {"value": "2"}) | {"focus": there})
+            task.call(*OPEN)
+            task.call("type", {"screen": task.number, "mark": 1, "text": "2"})
+            text, failed = task.call("enter", {})
+            self.assertEqual(failed, wrong, text)
+
     def test_a_slow_panel_does_not_slow_the_task(self):
         sent = []
         display = v2.Display(lambda path, **what: (time.sleep(0.3), sent.append(what)))
@@ -1057,6 +1070,15 @@ class TestWithStandInCli(unittest.TestCase):
         self.assertEqual(told(), {"terminationBehavior": "terminate"})
         agent.brain.task_ended(False)
         self.assertEqual(told(), {})
+
+    def test_told_to_figure_it_out_it_does_not_give_up_before_it_opened_a_help_page(self):
+        no = {"tool": "give_up", "with": {"say": "No."}}
+        agent, said, _ = self.start({"turns": [[no, no]]})
+        log, agent.log = [], lambda line: log.append(line)
+        agent.tools.surface = "web"  # it is still on the page where it was stuck
+        agent.start("figure it out")
+        agent.thread.join(10)
+        self.assertEqual((len(said), sum("not read anything" in line for line in log)), (1, 1))
 
     def test_a_follow_up_keeps_the_conversation_also_after_a_task_that_could_not_be_done(self):
         hello = [{"tool": "finish", "with": {"say": "Hello."}}]

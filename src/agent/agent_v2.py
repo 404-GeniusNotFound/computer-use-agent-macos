@@ -135,6 +135,7 @@ OWN_CHROME = re.compile(r"https://(?:docs\.google\.com/(?:presentation|document|
 PRESENTATION = re.compile(r"https://docs\.google\.com/presentation/")
 CHANGE = re.compile(r"\b(change|replace|rewrite|reword|rename|edit|update|correct|fix|shorten|shorter|longer|translate|instead|make the|overwrite|improve)\b", re.I)
 MAX_KEYS = 60
+HELP = re.compile(r"\b(?:help|manual|docs?|documentation|guide|support|how[- ]to|tutorial)\b", re.I)  # in the name or address of a page that says how something works
 TEACH_ME = "How would you do it? Tell me, or say \"watch me\" and show me, and I'll remember. Or say: figure it out."
 WATCH_SECONDS = 300
 TEACH_SECONDS = 1800  # so long an answer to that question is taken as teaching
@@ -665,6 +666,7 @@ class Task:
         self.asked_for_front = False
         self.declined = False  # the person said no or nothing, so the end says nothing about how well it worked
         self.stuck = False  # it needs the person to show it how
+        self.sent_to_help = False  # it wanted to give up without reading how it is done
         self.not_right = {}  # boxes on slides that could not be written as asked, and why
         self.on_slides = ""  # what the slides said when they were read back
         self.repeatable = True  # what was written in an editor can't be done again from a list of controls
@@ -814,6 +816,11 @@ class Task:
             raise Refused(f"Not ended yet, because the person has just said something.\n{self.show(self.seen)}")
         if name == "finish":
             return self.finish(str(given.get("say") or "").strip(), str(given.get("evidence") or ""))
+        if (name in ("give_up", "ask_to_teach") and not self.sent_to_help and learned.FIGURE_OUT.search(self.agent.request)
+                and not any(line.startswith("open_url ") for line in self.trail)):  # the record also has the page it began on
+            self.sent_to_help = True  # once, since there may be no such page
+            raise Refused("Not ended yet. They asked you to find out how, and you have not read anything about it. Open the maker's own help page for this with "
+                          "open_url, read it, then go back and try what it says.")
         if name == "ask_to_teach":
             self.stuck = True
             return self.end(False, str(given.get("say") or "").strip() or f"I'm stuck. {TEACH_ME}")
@@ -946,7 +953,7 @@ class Task:
                     raise Refused(f"The screen changed before '{approved['label']}' could be pressed.\n{self.show(self.seen)}")
         self.check_stop()
 
-        before = state(self.seen)
+        before, cursor = state(self.seen), self.seen.get("focus")
         if step["action"] == "type" and v1.plain(step["target"]["value"]) == v1.plain(step["text"]):
             return f"The field already says that.\n{self.show(self.seen)}"
         self.agent.take(step, step["target"])
@@ -973,6 +980,10 @@ class Task:
         if step["action"] == "open_app" or step["action"] == "open_url" and after["url"].rstrip("/") == step["url"].rstrip("/"):
             self.note(step)
             return f"Done. It was already open.\n{self.show(after)}"
+        if step["action"] == "enter" and after.get("focus") != cursor:  # as in a table, where Return goes to the next cell
+            self.failures = 0
+            self.note(step)
+            return f"Done. The cursor is in another field now.\n{self.show(after)}"
         if step["action"] == "menu":
             self.note(step)
             return f"Chosen, but the window looks the same. It may have been greyed out, or changed something that can't be seen here. Read that part of the menu to check.\n{self.show(after)}"
@@ -1713,7 +1724,8 @@ class AgentV2(v1.VoiceAgent):
             self.lesson, self.explained = None, []
         if task.acted and task.used and not task.declined:
             learned.came_of(task.used, worked and task.trouble < 3)
-        if task.places and (task.trouble or person.strip() or task.calls >= 6 and task.acted):
+        read_how = any(HELP.search(step.get("url") or step.get("label") or "") and not EDITOR.match(step.get("url") or "") for step in task.record)  # or it would read it again next time
+        if task.places and (task.trouble or person.strip() or task.calls >= 6 and task.acted or read_how and worked or learned.FIGURE_OUT.search(request)):
             self.to_think_over = [*self.to_think_over[-2:], {"request": private.mask(request), "worked": worked, "trail": task.trail[-40:], "places": task.places,
                                                              "used": task.used, "read": task.read, "said": person, "kept": 0}]
 
@@ -1954,6 +1966,7 @@ class AgentV2(v1.VoiceAgent):
             self.check_stop()
             task.failures = 0
             task.ready = "" if wrong else address[0].rstrip(".") if address else SITES[named[1].casefold()]
+            task.places.clear()  # Gemini has not seen this answer, so it still gets the notes for this place with the first screen
             return f"{task.ready} is already open.\n" if task.ready else ""
         if IN_FRONT.search(words) and not re.match(r"(don'?t|do not|never)\b", words, re.I):
             seen, wrong = task.call("look_around", {})
