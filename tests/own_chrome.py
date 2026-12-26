@@ -34,10 +34,12 @@ def stop_while_it_waits():
         tab.running = lambda: f"ws://127.0.0.1:{silent.getsockname()[1]}/"
         asking = threading.Thread(target=lambda: answers.append(tab.ask()), daemon=True)
         asking.start()
-        silent.accept()[0].recv(4096)
+        link, _ = silent.accept()  # kept, because Python closes a connection that nobody holds, and then the wait is over
+        link.recv(4096)
         assert asking.is_alive() and not answers, "it did not wait for the click"
         tab.stop_asking()
         asking.join(3)
+        link.close()
         assert answers == [False] and tab.asking is None, answers
 
 
