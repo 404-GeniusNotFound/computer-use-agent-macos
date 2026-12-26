@@ -1576,7 +1576,7 @@ class AgentV2(v1.VoiceAgent):
         self.earlier = []  # the last requests and what came of them, for when Gemini has to start again
         self.notice, self.checked_plan = (lambda text: None), 0.0  # notice(text) tells the person something about their plan
         super().__init__(say, ask, tools=tools or Tools(), brain=brain or Antigravity(self.tool_call), log=log, settle=settle)
-        self.tools.waiting = lambda text: self.show(text=text)
+        self.tools.waiting = lambda text: self.show(text=text, needs="Chrome")  # the panel then offers to show it
 
     # In front of the person, or behind their windows
 
@@ -1601,6 +1601,8 @@ class AgentV2(v1.VoiceAgent):
     def bring_to_front(self):
         """The person wants to see the window it is working in. Returns the process that the panel should bring forward, or 0."""
         try:
+            if hasattr(self.tools, "own_tab") and self.tools.own_tab.asking:
+                return self.tools.own_tab.listener()
             if self.tools.surface == "web":
                 self.tools.chrome.raise_page()
                 return self.tools.chrome.process()  # it may be one of two Chromes, so a name is not enough

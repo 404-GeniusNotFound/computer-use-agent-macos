@@ -1881,7 +1881,7 @@ class HUDLocalServer {
                 } else {
                     self?.panel?.showWork(text ?? "Working")
                     if let opens = bodyData["opens"] as? String { FrontKeeper.shared.expect(opens) }
-                    WorkWindow.shared.work(text ?? "Working", app: bodyData["app"] as? String ?? "", window: bodyData["window"] as? String ?? "")
+                    WorkWindow.shared.work(text ?? "Working", app: bodyData["app"] as? String ?? "", window: bodyData["window"] as? String ?? "", needs: bodyData["needs"] as? String ?? "")
                 }
             }
             return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
@@ -2919,6 +2919,9 @@ func runSelfTests() -> Int32 {
         assert(work.isVisible && !work.yesButton.isHidden && !work.noButton.isHidden, "FAIL: a question must show in the small window, with Yes and No")
         work.noButton.performClick(nil)
         assert(said == ["No"] && work.yesButton.isHidden, "FAIL: No must be sent once")
+        work.orderOut(nil)
+        work.work("Click Allow in Chrome", app: "", window: "", needs: "Chrome")
+        assert(work.isVisible && work.showButton.title == "Show Chrome" && !work.showButton.isHidden, "FAIL: when a click is needed, it must be one click to get there")
         work.orderOut(nil)
         work.end("Done.")
         assert(work.isVisible, "FAIL: the result must show when the work was in the background")

@@ -59,6 +59,8 @@ def main():
             if web.OwnTab.FILE.exists() and tools.own_tab.running():
                 break
             time.sleep(0.1)
+        found = tools.own_tab.listener()  # the one to show when it asks, and not the agent's own Chrome
+        assert found and "remote-debugging-port=0" in subprocess.run(["ps", "-o", "command=", "-p", str(found)], capture_output=True, text=True).stdout, found
         asked = []
         tools.waiting = asked.append
         agent_v2.OWN_CHROME = agent_v2.re.compile("data:|about:")

@@ -31,7 +31,7 @@ final class WorkWindow: NSPanel {
     private let step = NSTextField(wrappingLabelWithString: "")
     private let earlier = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
-    private var showButton: NSButton!
+    private(set) var showButton: NSButton!
     private var stopButton: NSButton!
     private var steps: [String] = []
     private var running = false
@@ -123,7 +123,8 @@ final class WorkWindow: NSPanel {
 
     // MARK: - What it is told
 
-    func work(_ text: String, app: String, window: String) {
+    /// needs: an app in which the person has to click something themselves. The window then comes back even if it was closed.
+    func work(_ text: String, app: String, window: String, needs: String = "") {
         if !running {
             running = true
             closedByPerson = false
@@ -137,10 +138,15 @@ final class WorkWindow: NSPanel {
         step.stringValue = text
         earlier.stringValue = steps.dropLast().suffix(2).joined(separator: "\n")
         spinner.startAnimation(nil)
-        showButton.isHidden = app.isEmpty
+        if !needs.isEmpty { heading.stringValue = "Mac Agent needs your click" }
+        showButton.title = needs.isEmpty ? "Show Window" : "Show \(needs)"
+        showButton.isHidden = app.isEmpty && needs.isEmpty
         stopButton.isHidden = false
         refresh()
-        if WorkMode.behind && !closedByPerson { appear() }
+        if WorkMode.behind && (!closedByPerson || !needs.isEmpty) { appear() }
+        if !WorkMode.behind && !needs.isEmpty {  // the question is up a moment later
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showIt() }
+        }
     }
 
     /// What came of it. It is shown for a while, unless the person closed the window during the work.

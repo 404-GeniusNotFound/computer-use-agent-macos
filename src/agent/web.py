@@ -6,6 +6,7 @@ windows in which a page asks "Are you sure?". The scripts run apart from the pag
 import itertools
 import json
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -632,6 +633,15 @@ class OwnTab(Chrome):
         self.answers, self.pages, self.current, self.link = {}, {}, None, link
         threading.Thread(target=self.listen, args=(link,), daemon=True).start()
         return True
+
+    def listener(self):
+        """The number of the process of that Chrome, also before it lets us in. 0 if it can't be found."""
+        try:
+            port = self.FILE.read_text().split()[0]
+            found = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True, text=True, timeout=5, check=False).stdout.split()
+        except (OSError, IndexError, subprocess.SubprocessError):
+            return 0
+        return int(found[0]) if found else 0
 
     def stop_asking(self):
         """Wait no longer for the click, because the person stopped the task."""
