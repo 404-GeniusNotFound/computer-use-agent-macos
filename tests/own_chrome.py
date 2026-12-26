@@ -7,6 +7,7 @@ import faulthandler
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -55,7 +56,8 @@ PAGES = {
       g.fillStyle = '#fff'; g.fillRect(0, 0, 600, 400); g.lineWidth = 6; g.strokeStyle = '#d22';
       c.onmousedown = e => { on = true; g.beginPath(); g.moveTo(e.offsetX, e.offsetY); };
       c.onmousemove = e => { if (on && e.buttons) { g.lineTo(e.offsetX, e.offsetY); g.stroke(); } };
-      onmouseup = () => on = false;</script>"""}
+      onmouseup = () => on = false;
+      document.querySelector('.tool').onclick = () => { g.strokeStyle = '#fff'; g.lineWidth = 10; };</script>"""}
 
 
 class Site(http.server.BaseHTTPRequestHandler):
@@ -90,6 +92,10 @@ def behind_another_tab(tools, address):
     tools.own_tab.draw([{"points": [[20, 20], [80, 80]]}, {"points": [[50, 55], [35, 75], [50, 95], [65, 75], [50, 55]], "curved": True}])
     rows = tools.own_tab.drawing()
     assert sum(row.count("r") for row in rows) > 30 and rows[0].startswith("...."), rows
+    tools.own_tab.run("document.querySelector('.tool').click()", tools.own_tab.page)
+    assert tools.own_tab.erase([[60, 60, 90, 90]])[0] == 0
+    now = tools.own_tab.drawing()
+    assert not re.search("[^.w]", "".join(row[39:57] for row in now[16:23])) and now[5:13] == rows[5:13], now
     try:
         tools.own_tab.draw([{"points": [[53, 28], [90, 90]]}])
         raise AssertionError("it began to draw on a button")

@@ -184,11 +184,13 @@ TOOLS = [
     tool("draw", "Draw, erase or drag with the mouse on a web page, such as a drawing site. First press the tool and the colour you want on the page. Each stroke is a list of [x, y] points in percent of the "
          "drawing area: [0, 0] is its upper left corner and [100, 100] its lower right one. The mouse is held down from the first point to the last. With curved the line goes smoothly through the points, "
          "so 8 points and the first one again make a circle; without it the lines are straight. One stroke from a thing to another place drags it. Plan the whole drawing first, and give all strokes of one colour in one call. "
-         "To erase, stay well inside the part that goes, then compare the letters with those before: redraw what was hit by accident, and erase what is left. "
+         "To erase, choose the eraser on the page and give erase instead of strokes: each area is [left, top, right, bottom] in percent, and all in it goes. "
+         "Use several small areas that keep off what should stay. You are told what is left and what was hit around them; draw again what should have stayed. "
          "You get the drawing back as rows of letters to check. Without strokes you only get that.",
          strokes={"type": "array", "maxItems": MAX_STROKES, "items": {"type": "object", "required": ["points"], "additionalProperties": False, "properties": {
              "points": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
-             "curved": {"type": "boolean"}}}}),
+             "curved": {"type": "boolean"}}}},
+         erase={"type": "array", "maxItems": 12, "items": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}}),
     tool("enter", "Press Return in the field you just typed in. Websites only."),
     tool("scroll", "Move a web page, or the list in the middle of it. Down unless you say otherwise.", direction={"type": "string", "enum": ["down", "up", "top", "bottom"]}),
     tool("find", "Look for words on the whole web page, also far down and in folded parts, and move there. Much quicker than scrolling. Give several at once, such as [\"weight\", \"water resistance\"].", ["words"], words=WORDS),
@@ -929,7 +931,7 @@ class Task:
         if name == "editor":
             return self.edit(given.get("items"))
         if name == "draw":
-            return self.draw(given.get("strokes") or [])
+            return self.draw(given.get("strokes") or [], given.get("erase") or [])
         if name == "look_around":
             tools = self.agent.tools
             earlier = tools.surface, tools.app
@@ -1302,7 +1304,7 @@ class Task:
         after = self.agent.look_settled(before)
         return f"{'Done, and the screen changed.' if state(after) != before else 'Sent, but nothing on the screen seems to have changed.'}\n{self.show(after)}"
 
-    def draw(self, strokes):
+    def draw(self, strokes, erase=()):
         """The mouse with its button held down. What a drawing shows is not among the controls and texts, so it comes back as letters."""
         tools = self.agent.tools
         if tools.surface != "web":
@@ -1313,13 +1315,16 @@ class Task:
         if not isinstance(strokes, list) or len(strokes) > MAX_STROKES or not all(
                 isinstance(one, dict) and isinstance(one.get("points"), list) and 1 <= len(one["points"]) <= 60 and all(map(point, one["points"])) for one in strokes):
             raise Refused(f"Give up to {MAX_STROKES} strokes, each with 1 to 60 points [x, y] from 0 to 100.")
+        if not isinstance(erase, (list, tuple)) or len(erase) > 12 or strokes and erase or not all(
+                isinstance(one, list) and len(one) == 4 and point(one[:2]) and point(one[2:]) and one[0] < one[2] and one[1] < one[3] for one in erase):
+            raise Refused("Give strokes or erase, not both. Erase takes up to 12 areas [left, top, right, bottom] from 0 to 100.")
         self.check_stop()
-        self.repeatable = self.repeatable and not strokes
+        self.repeatable = self.repeatable and not strokes and not erase
         before = tools.in_chrome(tools.chrome.drawing)
-        if strokes:
-            self.agent.show(text="Drawing")
+        if strokes or erase:
+            self.agent.show(text="Erasing" if erase else "Drawing")
             try:
-                tools.in_chrome(tools.chrome.draw, strokes, self.check_stop)
+                rest, around = tools.in_chrome(tools.chrome.erase, erase, self.check_stop) if erase else (tools.in_chrome(tools.chrome.draw, strokes, self.check_stop), [])
             except ToolError as error:
                 raise self.failed(f"{error}\n{self.fresh()}", "I couldn't draw there.") from None
             self.acted += 1
@@ -1328,6 +1333,10 @@ class Task:
         now = tools.in_chrome(tools.chrome.drawing)
         self.seen = tools.look()
         came = "" if not strokes else "Drawn. " if now != before else "The mouse moved, but the drawing looks the same. Check which tool and colour is chosen. "
+        if erase:
+            came = ("There was nothing drawn in these areas. " if rest is None else "All in these areas is gone. " if not rest else
+                    f"NOT erased: {max(1, round(rest * 100))} percent of what was drawn in these areas is still there. Check that the eraser is chosen, and erase again. ")
+            came += f"Around them something was hit too, between {around[:2]} and {around[2:]}: draw it again if it should have stayed. " if around else ""
         return (f"{came}The drawing area now, 64 letters wide and 26 rows high. A dot is the ground; k black, w white, g grey, r red, o orange, y yellow, G green, b blue, c light blue, p purple, "
                 "m pink, n brown:\n" + "\n".join(now) + f"\n{self.show(self.seen, MAX_SCREEN - 2200)}")
 

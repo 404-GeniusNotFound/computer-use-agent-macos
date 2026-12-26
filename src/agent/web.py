@@ -353,16 +353,43 @@ def pixels(png):
     return rows
 
 
-def sketch(rows, columns=64, lines=26):
-    """A picture in letters, so that a model that gets no pictures can tell what is drawn: . is the ground, and each other colour has a letter."""
-    names = {"k": (0, 0, 0), "w": (255, 255, 255), "g": (128, 128, 128), "r": (220, 30, 30), "o": (255, 140, 0), "y": (250, 220, 40), "G": (30, 150, 60),
-             "b": (40, 80, 220), "c": (60, 190, 220), "p": (140, 60, 190), "m": (240, 90, 170), "n": (130, 80, 40)}
+def far(one, other):
+    """How different two colours are."""
+    return sum(abs(a - b) for a, b in zip(one, other))
+
+
+def ground_of(rows):
+    """The colour that most of a picture has."""
     count = {}
     for row in rows:
         for point in row:
             count[point] = count.get(point, 0) + 1
-    ground = max(count, key=count.get)
-    far = lambda one, other: sum(abs(a - b) for a, b in zip(one, other))
+    return max(count, key=count.get)
+
+
+def rubbed(before, after, areas):
+    """After erasing: how much of what was drawn in the areas is left, from 0 to 1, and the part around them that lost something, in percent of the picture."""
+    ground, high, wide = ground_of(before), len(before), len(before[0])
+    was = left = 0
+    lost = []
+    for y, (old, new) in enumerate(zip(before, after)):
+        for x, (one, other) in enumerate(zip(old, new)):
+            if one == other == ground or far(one, ground) < 60:
+                continue
+            px, py = 100 * (x + 0.5) / wide, 100 * (y + 0.5) / high
+            if any(a <= px <= c and b <= py <= d for a, b, c, d in areas):
+                was, left = was + 1, left + (far(other, ground) >= 60)
+            elif far(other, ground) < 60:
+                lost.append((px, py))
+    around = [round(edge(point[side] for point in lost)) for edge in (min, max) for side in (0, 1)] if len(lost) > 3 else []
+    return left / was if was else None, around
+
+
+def sketch(rows, columns=64, lines=26):
+    """A picture in letters, so that a model that gets no pictures can tell what is drawn: . is the ground, and each other colour has a letter."""
+    names = {"k": (0, 0, 0), "w": (255, 255, 255), "g": (128, 128, 128), "r": (220, 30, 30), "o": (255, 140, 0), "y": (250, 220, 40), "G": (30, 150, 60),
+             "b": (40, 80, 220), "c": (60, 190, 220), "p": (140, 60, 190), "m": (240, 90, 170), "n": (130, 80, 40)}
+    ground = ground_of(rows)
     drawn = []
     for line in range(lines):
         text = ""
@@ -715,20 +742,41 @@ class Chrome:
 
     def drawing(self):
         """What is on the drawing area now, in letters."""
+        return sketch(self.picture())
+
+    def picture(self):
         area = self.drawing_area()
         given = self.send("Page.captureScreenshot", self.page.session, format="png", clip={
-            "x": area["left"], "y": area["top"], "width": area["width"], "height": area["height"], "scale": min(1, 256 / area["width"])}, captureBeyondViewport=False)
-        return sketch(pixels(base64.b64decode(given["data"])))
+            "x": area["left"], "y": area["top"], "width": area["width"], "height": area["height"], "scale": min(1, 512 / area["width"])}, captureBeyondViewport=False)
+        return pixels(base64.b64decode(given["data"]))
 
-    def draw(self, strokes, stopped=lambda: None):
+    def erase(self, areas, stopped=lambda: None):
+        """Rub over whole areas [left, top, right, bottom], in percent, with the eraser that is chosen on the page. The lines are 4 points apart, closer than an eraser is wide."""
+        before, high = self.picture(), self.drawing_area()["height"]
+        for shift in (0, 2):
+            strokes = []
+            for left, top, right, bottom in areas:
+                lines = max(1, math.ceil((bottom - top) / 100 * high / 4))
+                heights = [min(bottom, top + (bottom - top) * n / lines + shift * 100 / high) for n in range(lines + 1)]
+                strokes.append({"points": [[x, y] for n, y in enumerate(heights) for x in ((left, right) if n % 2 == 0 else (right, left))]})
+            self.draw(strokes, stopped, 40)
+            time.sleep(0.3)
+            after = self.picture()
+            rest, around = rubbed(before, after, areas)
+            if not rest or rest > 0.9:  # done, or it isn't the eraser
+                break
+        return rest, around
+
+    def draw(self, strokes, stopped=lambda: None, step=6):
         """Move the pointer with the button held down, once for each stroke. The points are in percent of the drawing area."""
         page, area = self.page, self.drawing_area([stroke["points"][0] for stroke in strokes])
         if name := next(filter(None, area["blocked"]), ""):
             raise ChromeError(f"Nothing was drawn: a stroke would begin on '{name}', which is a control over the drawing area. Begin somewhere else, or use press for it.")
         ways = [through([(area["left"] + area["width"] * x / 100, area["top"] + area["height"] * y / 100) for x, y in stroke["points"]], stroke.get("curved"), 1) for stroke in strokes]
-        step = max(6, sum(map(len, ways)) / 900)  # Chrome takes one move for each picture it paints
+        step = max(step, sum(map(len, ways)) / 900)  # Chrome takes one move for each picture it paints
+        corners = {(area["left"] + area["width"] * x / 100, area["top"] + area["height"] * y / 100) for stroke in strokes for x, y in stroke["points"]}
         for way in ways:
-            way = [point for n, point in enumerate(way) if not n % round(step) or n == len(way) - 1]
+            way = [point for n, point in enumerate(way) if not n % round(step) or n == len(way) - 1 or tuple(point) in corners]
             stopped()
             moves = [("mouseMoved", way[0], 0), ("mousePressed", way[0], 1), *(("mouseMoved", point, 1) for point in way[1:]), ("mouseReleased", way[-1], 0)]
             for kind, (x, y), held in moves:

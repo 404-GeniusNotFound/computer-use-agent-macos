@@ -414,6 +414,24 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
             self.assertFalse(wrong, text)
             self.assertEqual(agent.tools.done, [f"type {kept}"])
 
+    def test_it_says_what_an_eraser_left_and_what_it_hit(self):
+        white, black = (255, 255, 255), (0, 0, 0)
+        before = [[black if y == 5 else white for x in range(20)] for y in range(10)]
+        after = [[white if x < 15 else one for x, one in enumerate(row)] for row in before]
+        self.assertEqual(v2.web.rubbed(before, after, [[0, 40, 50, 70]]), (0, [52, 55, 72, 55]))
+        self.assertEqual(v2.web.rubbed(before, before, [[0, 40, 50, 70]]), (1, []))
+        self.assertEqual(v2.web.rubbed(before, before, [[0, 0, 50, 20]]), (None, []))
+        agent, task, _ = begin(window("Paint"))
+        task.call("look", {})
+        agent.tools.surface, agent.tools.look = "web", lambda *a, **k: window("Paint")
+        agent.tools.in_chrome, answers = (lambda do, *given: do(*given)), [(0.3, []), (0, [40, 30, 44, 32])]
+        agent.tools.chrome = SimpleNamespace(drawing=lambda: ["...."], erase=lambda areas, stopped: answers.pop(0))
+        self.assertIn("NOT erased: 30 percent", task.call("draw", {"erase": [[10, 10, 30, 20]]})[0])
+        text = task.call("draw", {"erase": [[10, 10, 30, 20]]})[0]
+        self.assertTrue("is gone" in text and "between [40, 30] and [44, 32]" in text, text)
+        for wrong in ([[30, 10, 10, 20]], [[1, 2, 3]], [["a", 1, 2, 3]], "all"):
+            self.assertTrue(task.call("draw", {"erase": wrong})[1], wrong)
+
     def test_keys_go_to_a_mac_app_only_where_they_are_no_shortcuts(self):
         for app, typed in (("Grapher", True), ("Mail", False), ("Messages", False), ("Finder", False)):
             agent, task, _ = self.in_app(window(app))
