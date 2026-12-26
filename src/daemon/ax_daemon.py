@@ -1667,7 +1667,8 @@ class AXDaemon:
         print(f"🚀 Antigravity Resident AXDaemon running on {self.socket_path} (PID {os.getpid()})")
 
         def run_loop():
-            while self._running and self._is_reachable():
+            written = os.stat(__file__).st_mtime_ns
+            while self._running and self._is_reachable() and os.path.exists(__file__) and os.stat(__file__).st_mtime_ns == written:  # after an update the next question starts the new one
                 try:
                     r, _, _ = select.select([self._server_sock], [], [], 0.5)
                     if r and self._running:
