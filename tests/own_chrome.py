@@ -3,6 +3,7 @@
 
     python3 tests/own_chrome.py
 """
+import faulthandler
 import http.server
 import json
 import os
@@ -97,13 +98,14 @@ def behind_another_tab(tools, address):
 
 
 def main():
+    faulthandler.dump_traceback_later(100, exit=True)  # says where it hangs
     stop_while_it_waits()
     folder = tempfile.mkdtemp()
     chrome = subprocess.Popen([CHROME, "--headless=new", "--no-first-run", "--remote-debugging-port=0", f"--user-data-dir={folder}", page("Private")]
                               + (["--no-sandbox"] if os.name == "posix" and os.geteuid() == 0 else []), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     tools = agent_v2.Tools()
     try:
-        web.OwnTab.FILE = Path(folder, "nothing")
+        web.OwnTab.FILE = Path(folder, "nowhere", "nothing")  # with a folder there, it would open the Chrome that belongs to this Mac
         try:
             tools.open_url("https://slides.new")
             raise AssertionError("it opened something without being allowed to")
