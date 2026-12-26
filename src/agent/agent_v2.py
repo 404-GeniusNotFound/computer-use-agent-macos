@@ -644,6 +644,23 @@ def figures(text):
     return {found.rstrip(".,:").casefold() for found in re.findall(r"[^\W_]*\d[\w.,:]*", text)}
 
 
+def same_figures(text):
+    """The figures of a page in the ways that someone may write them down: 9am is also 09:00, 17.45 is 17:45, and 26,50 is 26.50."""
+    known = {plain_figure(found) for found in figures(text)}
+    for hour, minute, half in re.findall(r"\b(\d{1,2})(?:[:.](\d\d))?\s?([ap])\.?m\b", text, re.I):
+        if 1 <= int(hour) <= 12:
+            known.add(plain_figure(f"{int(hour) % 12 + (12 if half in 'pP' else 0)}:{minute or '00'}"))
+    for hour in re.findall(r"\b(\d{1,2})\s?(?:h|uhr)\b", text, re.I):
+        known.add(plain_figure(f"{hour}:00"))
+    return known
+
+
+def plain_figure(figure):
+    """One way of writing for the same figure: 09:00, 9.00 and 9,00 are all 9:00, and 1,274 is 1274."""
+    figure = re.sub(r"[.,](?=\d\d$)", ":", re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", figure))
+    return re.sub(r"^0(?=\d:)", "", figure)
+
+
 def describe(seen, size=MAX_SCREEN):
     """A screen as Gemini gets it, never larger than what the Antigravity CLI passes on."""
     seen = json.loads(json.dumps(seen).replace("<<<", "< < <").replace(">>>", "> > >"))  # a page can't pretend that its part has ended
@@ -928,7 +945,7 @@ class Task:
         parts = urlsplit(url)
         host = (parts.hostname or "").removeprefix("www.")
         place = "an app" if not host else "a search page" if re.match(r"(google|bing|duckduckgo)\.", host) and "/search" in parts.path + "/search" * host.startswith("duck") else host
-        for figure in figures(text):
+        for figure in same_figures(text):
             self.sources.setdefault(figure, set()).add(place)
 
     def unproven(self, text):
@@ -937,7 +954,7 @@ class Task:
             return ""
         asked, nowhere, searched = figures(self.agent.request), [], []
         for figure in sorted(figures(re.sub(r"https?://\S+", "", text)) - asked):
-            places = self.sources.get(figure, set())
+            places = self.sources.get(plain_figure(figure), set())
             if len(re.sub(r"\D", "", figure)) > 1 and not places:
                 nowhere.append(figure)
             elif places == {"a search page"}:

@@ -763,6 +763,14 @@ class TestDisplay(unittest.TestCase):
         self.assertEqual(said, "CHECK: on no page that you read: 8.6. Fine if you worked it out yourself, otherwise look it up. "
                                "CHECK: only on a search page: ip68. Open the page that states it, or say that it is from a search.")
 
+    def test_a_figure_may_be_written_down_in_another_way_than_on_the_page(self):
+        page = "Open 9am to 5 p.m., Fridays until 9 pm. Daily: 10.00 – 17.45. From 9 to 18h. Adults €26,50. 7.95 mm, 1,274.40, 12,500 people, 12 am, 12 pm"
+        known = v2.same_figures(page)
+        for figure in ("09:00", "17:00", "21:00", "9:00", "10:00", "17:45", "18:00", "26.50", "7.95", "1,274.40", "1274.40", "12500", "00:00", "12:00"):
+            self.assertIn(v2.plain_figure(figure), known, figure)
+        for figure in ("08:00", "17:30", "26.00", "7.59", "19:00"):
+            self.assertNotIn(v2.plain_figure(figure), known, figure)
+
     def test_a_manual_is_known_by_its_name_or_address(self):
         for name, is_one in (("Manual", True), ("https://help.desmos.com/", True), ("Desmos Docs", True), ("Next", False), ("helpful people", False)):
             self.assertEqual(bool(v2.HELP.search(name)), is_one, name)
