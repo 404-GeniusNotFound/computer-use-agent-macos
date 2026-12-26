@@ -401,7 +401,7 @@ final class SettingsViewController: NSViewController {
         permissionControl.segmentStyle = .texturedRounded
         permissionControl.setAccessibilityLabel("Before a risky step")
         permissionCard.addSubview(permissionControl)
-        let permissionNote = NSTextField(wrappingLabelWithString: "On its own, it still asks before it pays, deletes for good, or sends something you didn't ask for.")
+        let permissionNote = NSTextField(wrappingLabelWithString: "On its own, it still asks before it pays, deletes, or sends something you didn't ask for.")
         permissionNote.font = .systemFont(ofSize: 10)
         permissionNote.textColor = NSColor(white: 1.0, alpha: 0.60)
         permissionNote.frame = NSRect(x: 14, y: 87, width: 316, height: 30)

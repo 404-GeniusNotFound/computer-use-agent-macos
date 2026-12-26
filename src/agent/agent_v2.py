@@ -58,7 +58,7 @@ TOOL_SECONDS = 45  # for one call to the Mac tools
 
 # On top of the lists in version 1. When in doubt they ask, because a needless question costs less than a wrong press.
 MORE_RISKY = re.compile(
-    r"\b(trash|bin it|discard|don'?t save|clear all|clear history|reset|replace|overwrite|archive|payment|donate|renew|upgrade|"
+    r"\b(trash|bin it|empty|wipe|destroy|forever|discard|don'?t save|clear all|clear history|reset|replace|overwrite|archive|payment|donate|renew|upgrade|"
     r"bid|sign up|start trial|deactivate|unfriend|withdraw|approve|merge|deploy|invite|(video|voice|audio|start) call|"
     r"cancel (my |your |the )?(\w+ )?(order|booking|reservation|subscription|plan|membership|meeting))\b"
     r"|^\s*(join|tweet|block|report|end (call|meeting)|leave( (group|call|meeting|chat|server))?\s*$)|भेज|हटा|मिटा|भुगतान|खरीद|ऑर्डर", re.I)
@@ -184,6 +184,7 @@ TOOLS = [
     tool("draw", "Draw, erase or drag with the mouse on a web page, such as a drawing site. First press the tool and the colour you want on the page. Each stroke is a list of [x, y] points in percent of the "
          "drawing area: [0, 0] is its upper left corner and [100, 100] its lower right one. The mouse is held down from the first point to the last. With curved the line goes smoothly through the points, "
          "so 8 points and the first one again make a circle; without it the lines are straight. One stroke from a thing to another place drags it. Plan the whole drawing first, and give all strokes of one colour in one call. "
+         "To erase, stay well inside the part that goes, then compare the letters with those before: redraw what was hit by accident, and erase what is left. "
          "You get the drawing back as rows of letters to check. Without strokes you only get that.",
          strokes={"type": "array", "maxItems": MAX_STROKES, "items": {"type": "object", "required": ["points"], "additionalProperties": False, "properties": {
              "points": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
@@ -309,7 +310,7 @@ def question_for(step, last_typed, seen):
         everything = " ".join([seen["title"], seen["text"]] + [m["label"] for m in seen["marks"]]).replace("’", "'")
         if seen["title"].startswith("System Settings") and step["target"]["role"].lower().replace(" ", "") not in MOVES_AROUND and not CLEARS_SEARCH.fullmatch(label.strip()):
             question = f"I'm about to change {label[:60] or 'something'}. Shall I?"
-        elif MORE_RISKY.search(label) or AGREE.search(label) and NO_WAY_BACK.search(everything):
+        elif MORE_RISKY.search(label) or AGREE.search(label) and (NO_WAY_BACK.search(everything) or ASKS_TO_DELETE.search(everything)):
             question = f"I'm about to press {label[:60]}. Shall I?"
     if not question and not seen["url"] and step["target"]:
         there = step["target"]["value"]
@@ -330,7 +331,10 @@ COSTS = re.compile(r"\b(pay|payment|buy|purchase|order|checkout|check out|book|r
 SENDS = re.compile(r"\b(send|submit|post|publish|reply|tweet|share|invite|call|comment|forward|confirm)\b", re.I)
 SAID_TO_SEND = re.compile(r"\b(?:send|submit|publish|respond|write to|(?:write|make|create) (?:a |an |the |my )?(?:\w+ )?(?:post|reply|comment|e?-?mail|message|tweet)|fill (?:in|out))\b|"
                           r"(?:^|[.,!?\n]\s*|\b(?:and|then|to|please|now|just|you|also) )(?:post|reply|answer|tweet|share|invite|call|ring|comment|forward|e?-?mail|message|text|tell|apply|register|confirm)\b", re.I)  # "read my mail" asks for nothing to be sent
-REMOVES = re.compile(r"\b(delete|remove|erase|trash|bin it|discard|empty|clear (?:all|history)|reset|deactivate|unfriend|block|archive|cancel|don'?t save|revert|unsubscribe)\b", re.I)
+ASKS_TO_DELETE = re.compile(r"\b(delete|erase|remove|empty|discard)\b[^.?!]{0,80}\?", re.I)  # the question of a small window, answered with OK
+DELETES = re.compile(r"\b(delet\w*|erase|trash|bin it|empty|wipe|destroy|forever|clear (?:all|history|data)|factory|close account|deactivate)\b", re.I)  # always asked about, as the wrong thing may be open
+MONEY = re.compile(r"\b(?:send|transfer|request) (?:money|funds)|\bpayee\b|\bupi\b|\b(?:card|account) ending|\bamount (?:due|to (?:pay|send))|\byou(?:'re| are) (?:paying|sending)\b", re.I)
+REMOVES = re.compile(r"\b(remove|discard|reset|deactivate|unfriend|block|archive|cancel|don'?t save|revert|unsubscribe|overwrite)\b", re.I)
 GIVES_POWER = re.compile(r"\b(allow|install|approve|merge|deploy|grant|authori[sz]e)\b", re.I)
 
 
@@ -338,12 +342,16 @@ def always_asks(step, seen, request):
     """What it asks about even when the person lets it work on its own: money, what can't be undone, and anything of weight that they did not ask for."""
     if step["action"] == "open_url":
         return True  # an address that acts by itself
-    if step["action"] == "enter":
-        return not SAID_TO_SEND.search(request)
     label = (step["target"] or {}).get("label", "").replace("\u2019", "'")
     everything = " ".join([label, seen["title"], seen["text"]] + [m["label"] for m in seen["marks"]]).replace("\u2019", "'")
-    if COSTS.search(label) or NO_WAY_BACK.search(everything):
+    if step["action"] in ("press", "menu") and not label.strip():
+        return True  # it may be a picture of a bin
+    if AGREE.search(label) and ASKS_TO_DELETE.search(everything):
         return True
+    if COSTS.search(label) or DELETES.search(label) or MONEY.search(everything) or NO_WAY_BACK.search(everything):
+        return True
+    if step["action"] == "enter":
+        return not SAID_TO_SEND.search(request)
     for kind, asked in ((SENDS, SAID_TO_SEND), (REMOVES, REMOVES), (GIVES_POWER, GIVES_POWER)):
         if kind.search(label) and not asked.search(request):
             return True

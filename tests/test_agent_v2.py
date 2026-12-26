@@ -170,10 +170,16 @@ class TestSeeingAndShowing(unittest.TestCase):
             return {"action": action, "target": {"label": label, "role": "button", "value": ""}, "url": "https://example.com/logout"}
         page = {"title": "Mail", "text": "", "marks": [], "url": "https://mail.example"}
         for label, request, asks in (("Send", "Send Asha a mail", False), ("Send", "Read my latest mail", True), ("Post", "Show me the latest post and its first reply", True), ("Post", "Can you post this on X", False), ("Submit", "Fill in the form", False), ("Replace", "Change the title", False),
-                                     ("Buy now", "Buy the blue one", True), ("Delete", "Delete the draft", False), ("Delete", "Sort my notes", True), ("Accept all", "Find a hotel", False),
+                                     ("Buy now", "Buy the blue one", True), ("Delete", "Delete the draft", True), ("Delete forever", "Delete the old note forever", True), ("Empty Trash", "Empty the trash", True), ("Remove", "Remove the hat from my list", False), ("Delete", "Sort my notes", True), ("Accept all", "Find a hotel", False),
                                      ("Allow", "Open the map", True), ("Book now", "Book the hotel", True)):
             self.assertEqual(v2.always_asks(step(label), page, request), asks, (label, request))
-        self.assertTrue(v2.always_asks(step("Delete"), {**page, "text": "This can't be undone."}, "Delete the draft"))
+        self.assertTrue(v2.always_asks(step("Send"), {**page, "title": "Send money"}, "Send Asha 500 rupees"))
+        self.assertTrue(v2.always_asks({**step("", "enter"), "target": None}, {**page, "text": "You're paying Asha"}, "Send it to Asha"))
+        self.assertTrue(v2.always_asks(step("Remove"), {**page, "text": "This can't be undone."}, "Delete the draft"))
+        self.assertTrue(v2.always_asks(step(""), page, "Tidy my notes"))
+        ok, small = {**step("OK"), "text": ""}, {**page, "text": "Delete this note?"}
+        self.assertTrue(v2.question_for(ok, None, small) and v2.always_asks(ok, small, "Delete the note"))
+        self.assertTrue(v2.question_for({**step("Empty Bin"), "text": ""}, None, page))
         self.assertTrue(v2.always_asks(step("", "open_url"), page, "Open it"))
         self.assertEqual([v2.always_asks({**step("", "enter"), "target": None}, page, said) for said in ("Post this on X", "Look up trains")], [False, True])
 
