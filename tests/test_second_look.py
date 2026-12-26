@@ -4,6 +4,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src/agent"), str(Path(__file__).resolve().parent / "second_look")]
 import cases  # noqa: E402
 import closing_cases  # noqa: E402
@@ -135,3 +137,58 @@ def test_an_app_that_hangs_is_left_alone_for_a_while(monkeypatch):
     clock[0] += 61
     windows.read("Preview")
     assert asked[-1] == "Preview" and len(asked) == 3
+
+
+def test_the_menu_starts_changes_and_stops_it(monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin/server"))
+    import json
+    import types
+    import urllib.error
+    import urllib.request
+
+    if sys.platform != "darwin":  # these load Apple's libraries
+        monkeypatch.setitem(sys.modules, "fast_actuator", types.SimpleNamespace(FastActuator=None))
+        monkeypatch.setitem(sys.modules, "structural_grounder", types.SimpleNamespace(StructuralGrounder=None, WindowJail=None))
+    import bridge_daemon
+    started = []
+
+    class Process:
+        ended = False
+
+        def __init__(self, command, **_):
+            self.command = command[2:]
+            started.append(self)
+
+        def poll(self):
+            return 0 if self.ended else None
+
+        def terminate(self):
+            self.ended = True
+
+        def wait(self, timeout):
+            return 0
+    monkeypatch.setattr(bridge_daemon.subprocess, "Popen", Process)
+    bridge = bridge_daemon.ChromeBridgeDaemon(host="127.0.0.1", port=0)
+    monkeypatch.setattr(bridge, "voice_agent_for", lambda *a, **k: object())
+    bridge.start(background=True)
+    time.sleep(0.05)
+
+    def ask(given, **headers):
+        request = urllib.request.Request(f"http://127.0.0.1:{bridge.port}/api/second-look?{given}", method="POST", headers=headers)
+        with urllib.request.urlopen(request, timeout=5) as answer:
+            return json.load(answer)
+    try:
+        assert ask("gemini=0&app=TextEdit&app=Google%20Chrome&app=Terminal") == {"ok": True, "reads": ["TextEdit", "Google Chrome"]}
+        assert started[0].command == ["--no-gemini", "TextEdit", "Google Chrome"]
+        assert ask("gemini=1&app=TextEdit")["reads"] == ["TextEdit"] and started[0].ended and started[1].command == ["TextEdit"]
+        assert ask("gemini=1") == {"ok": True, "reads": []} and started[1].ended and len(started) == 2
+        with pytest.raises(urllib.error.HTTPError):  # a web page may not start it
+            ask("gemini=1&app=Mail", Origin="https://example.com")
+        assert len(started) == 2
+        modes = []
+        bridge.voice_agent = types.SimpleNamespace(work_in_front=modes.append)
+        for visible in (1, 0):
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{bridge.port}/api/work-mode?visible={visible}", method="POST"), timeout=5).close()
+        assert modes == [True, False]
+    finally:
+        bridge.stop()

@@ -31,6 +31,7 @@ import uuid
 import re
 import logging
 import urllib.request
+from urllib.parse import parse_qs
 from typing import Dict, Any, List, Optional, Callable, Union
 
 logger = logging.getLogger("bridge_daemon")
@@ -714,6 +715,7 @@ class ChromeBridgeDaemon:
         self.running = False
         self.thread = None
         self.clients: List[ChromeWebSocketClient] = []
+        self.second_look_process, self.second_look_lock = None, threading.Lock()
         self.clients_lock = threading.Lock()
         self.pending_requests: Dict[str, Dict[str, Any]] = {}
         self.pending_lock = threading.Lock()
@@ -1136,10 +1138,16 @@ class ChromeBridgeDaemon:
                 return
 
             # Behind the person's windows or in front of them, also for a task that is running
-            if method == "POST" and path.partition("?")[0] == "/api/work-mode":
+            if method == "POST" and path == "/api/work-mode":
                 if hasattr(self.voice_agent, "work_in_front"):
-                    self.voice_agent.work_in_front("visible=1" in path)
+                    self.voice_agent.work_in_front("visible=1" in full_path)
                 self._send_http_response(sock, 200, "OK", {"ok": True})
+                return
+            # Second look reads the apps that the person ticked in the menu, and is off without any
+            if method == "POST" and path == "/api/second-look":
+                asked = parse_qs(full_path.partition("?")[2])
+                reads = self.second_look(asked.get("app", []), "1" in asked.get("gemini", []))
+                self._send_http_response(sock, 200, "OK", {"ok": reads is not None, "reads": reads or []})
                 return
             if method == "POST" and path == "/api/show-work":
                 process = self.voice_agent.bring_to_front() if hasattr(self.voice_agent, "bring_to_front") else 0
@@ -1888,6 +1896,28 @@ class ChromeBridgeDaemon:
             sys.path.insert(0, folder)
         import small_talk
         return small_talk.reply(text)
+
+    def second_look(self, apps: List[str], gemini: bool):
+        """Runs watch.py for these apps in place of an earlier one. Returns the apps that it reads, or None if it can't run."""
+        with self.second_look_lock:
+            if self.second_look_process and self.second_look_process.poll() is None:
+                self.second_look_process.terminate()  # it stops its own helpers
+                try:
+                    self.second_look_process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.second_look_process.kill()
+            self.second_look_process = None
+            agent = self.voice_agent_for({}, needs_gemini=False) if apps else None
+            if not agent:
+                return None if apps else []
+            blocked = sys.modules["voice_agent"].BLOCKED_APPS
+            reads = [app for app in apps if app and not app.startswith("-") and not blocked.search(app)]
+            if reads:
+                watch = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "agent", "watch.py"))
+                # What it prints quotes the draft, so it is not kept in the log. It ends by itself when this process does.
+                self.second_look_process = subprocess.Popen([sys.executable, watch, *([] if gemini else ["--no-gemini"]), *reads],
+                                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return reads
 
     def voice_agent_for(self, payload: Dict[str, Any], needs_gemini: bool = True):
         """The Gemini agent that does spoken tasks, or None in tests or when `agy` is not installed.

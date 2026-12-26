@@ -10,6 +10,7 @@ Without --no-gemini, a sentence that the code can't judge goes to Gemini, togeth
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -192,8 +193,10 @@ def main():
     for app in windows.allowed:
         windows.read(app)  # some apps, such as Safari, only make a page readable after someone has asked for it
     watcher = Watcher(windows, card, judge)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    parent = os.getppid()
     try:
-        while True:
+        while os.getppid() == parent:  # when Mac Agent started it, it ends with Mac Agent
             watcher.look()
             time.sleep(0.6)
     except KeyboardInterrupt:

@@ -2017,6 +2017,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         HUDStatusItem.shared.onShowPanel = { [weak self] in self?.commandPanel.open() }
         HUDStatusItem.shared.onPlan = { [weak self] in self?.showPlan() }
         HUDStatusItem.shared.onSwitchAccount = { [weak self] in self?.offerToSwitchAccount() }
+        SecondLook.onRefused = { [weak self] text in
+            self?.commandPanel.show(answer: text)
+            self?.commandPanel.orderFrontRegardless()
+        }
         HUDStatusItem.shared.onHidePanel = { [weak self] in self?.closePanel() }
         HUDStatusItem.shared.panelIsOpen = { [weak self] in self?.commandPanel.isVisible ?? false }
 
@@ -2894,6 +2898,8 @@ func runSelfTests() -> Int32 {
         bar.panelIsOpen = { open }
         bar.updateContextMenu()
         let titles = bar.contextMenu?.items.map { $0.title } ?? []
+        let look = bar.contextMenu?.item(withTitle: "Second Look")
+        assert(look?.state == .off && look?.submenu?.items.first?.state == .on, "FAIL: Second look must be in the menu, and off until an app is ticked")
         assert(Array(titles.prefix(2)) == [open ? "Close Panel" : "Open Panel", "Quit Mac Agent"], "FAIL: closing must come first in the menu")
         let wasBehind = UserDefaults.standard.bool(forKey: "WorkBehind")
         for behind in [true, false] {

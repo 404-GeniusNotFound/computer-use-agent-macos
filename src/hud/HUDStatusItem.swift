@@ -139,6 +139,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
             item.target = self
             menu.addItem(item)
         }
+        menu.addItem(secondLookItem())
         menu.addItem(NSMenuItem.separator())
         for (title, act) in [("How Much Is Left on My Plan", #selector(menuPlan)), ("Switch Google Account…", #selector(menuSwitchAccount))] {
             let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
@@ -174,6 +175,33 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         conversationalItem.state = (currentMode == "conversational") ? .on : .off
         menu.addItem(conversationalItem)
 
+    }
+
+    /// Which apps Second look reads. It is off until the person ticks one, and off again after Mac Agent is started anew.
+    private func secondLookItem() -> NSMenuItem {
+        let inside = NSMenu(title: "Second Look")
+        func add(_ title: String, _ act: Selector?, on: Bool = false) {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            item.state = on ? .on : .off
+            inside.addItem(item)
+        }
+        add("Off", #selector(menuSecondLookOff), on: SecondLook.apps.isEmpty)
+        inside.addItem(NSMenuItem.separator())
+        add("Warn me when what I write contradicts these apps:", nil)
+        for app in SecondLook.choices { add(app, #selector(menuSecondLookApp(_:)), on: SecondLook.apps.contains(app)) }
+        inside.addItem(NSMenuItem.separator())
+        add("Let Gemini Judge Unclear Lines (Sends Them to Google)", #selector(menuSecondLookGemini), on: SecondLook.gemini)
+        let item = NSMenuItem(title: "Second Look", action: nil, keyEquivalent: "")
+        item.state = SecondLook.apps.isEmpty ? .off : .on
+        item.submenu = inside
+        return item
+    }
+
+    @objc private func menuSecondLookOff() { SecondLook.set(apps: []) }
+    @objc private func menuSecondLookGemini() { SecondLook.set(apps: SecondLook.apps, gemini: !SecondLook.gemini) }
+    @objc private func menuSecondLookApp(_ item: NSMenuItem) {
+        SecondLook.set(apps: SecondLook.apps.contains(item.title) ? SecondLook.apps.filter { $0 != item.title } : SecondLook.apps + [item.title])
     }
 
     /// The same menu, from the button in the panel.

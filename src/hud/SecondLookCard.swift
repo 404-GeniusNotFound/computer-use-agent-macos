@@ -1,5 +1,39 @@
 import AppKit
 
+/// Which apps Second look reads. The agent runs it (watch.py), and may leave out an app that it never reads, such as a terminal.
+enum SecondLook {
+    private(set) static var apps: [String] = []
+    private(set) static var gemini = false
+    static var onRefused: ((String) -> Void)?
+    private static var latest = 0
+
+    /// The ticked apps and those that are open, by the name of the app itself, which is how the agent finds them.
+    static var choices: [String] {
+        let open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            .compactMap { $0.bundleURL?.deletingPathExtension().lastPathComponent }
+        return Set(open + apps).sorted()
+    }
+
+    static func set(apps wanted: [String], gemini judge: Bool? = nil) {
+        apps = wanted
+        gemini = judge ?? gemini
+        latest += 1
+        let mine = latest
+        var query = URLComponents()
+        query.queryItems = [URLQueryItem(name: "gemini", value: gemini ? "1" : "0")] + apps.map { URLQueryItem(name: "app", value: $0) }
+        let given = (query.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        BridgeIPCClient.shared.request("/api/second-look?\(given)", method: "POST") { answer in
+            guard mine == latest else { return }  // something else was ticked meanwhile
+            let reads = answer["reads"] as? [String] ?? []
+            let refused = apps.filter { !reads.contains($0) }
+            apps = reads
+            if !refused.isEmpty {
+                onRefused?(answer["ok"] as? Bool == true ? "Second look doesn't read \(refused.joined(separator: ", "))." : "I couldn't start Second look.")
+            }
+        }
+    }
+}
+
 /// A small card in the corner that shows two quotes which disagree: one from what you are writing, one from another window.
 /// It never takes the keyboard, so you can go on typing.
 final class SecondLookCard: NSPanel {
