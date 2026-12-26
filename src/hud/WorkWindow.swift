@@ -197,7 +197,8 @@ final class WorkWindow: NSPanel {
         FrontKeeper.shared.allow(for: 3)
         BridgeIPCClient.shared.request("/api/show-work", method: "POST") { answer in
             guard let process = answer["process"] as? Int, process > 0 else { return }
-            NSRunningApplication(processIdentifier: pid_t(process))?.activate()
+            guard let app = NSRunningApplication(processIdentifier: pid_t(process)) else { return }
+            FrontKeeper.bringForward(app)
         }
     }
 }
@@ -245,8 +246,13 @@ final class FrontKeeper {
             return
         }
         expectedUntil = .distantPast  // once. If the app comes again, someone wants it
-        before.activate()  // macOS may refuse this to an app that isn't active, so the same is asked for in the other way too
-        let element = AXUIElementCreateApplication(before.processIdentifier)
+        Self.bringForward(before)
+    }
+
+    /// macOS may refuse activate() to an app that isn't active, so the same is asked for in the other way too.
+    static func bringForward(_ app: NSRunningApplication) {
+        app.activate()
+        let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)  // an app that hangs must not hold up the panel
         AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
