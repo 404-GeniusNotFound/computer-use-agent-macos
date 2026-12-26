@@ -3,6 +3,7 @@
 It sees what a person sees: controls inside frames and web components, tabs that a link opened, and the small
 windows in which a page asks "Are you sure?". The scripts run apart from the page's own, so a page can't change them.
 """
+import ctypes
 import itertools
 import json
 import socket
@@ -239,6 +240,24 @@ FIND = r"""
   first?.scrollIntoView({block: 'center', behavior: 'instant'});
   return found;
 })(WORDS)"""
+
+
+def to_front(process):
+    """Bring an app to the front by its number, since two Chromes have the same name. It needs the permission to control apps."""
+    services = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    core = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    pointer = ctypes.c_void_p
+    services.AXUIElementCreateApplication.restype, services.AXUIElementCreateApplication.argtypes = pointer, [ctypes.c_int32]
+    services.AXUIElementSetMessagingTimeout.argtypes = [pointer, ctypes.c_float]
+    services.AXUIElementSetAttributeValue.argtypes = [pointer, pointer, pointer]
+    core.CFStringCreateWithCString.restype, core.CFStringCreateWithCString.argtypes = pointer, [pointer, ctypes.c_char_p, ctypes.c_uint32]
+    core.CFRelease.argtypes = [pointer]
+    app, name = services.AXUIElementCreateApplication(process), core.CFStringCreateWithCString(None, b"AXFrontmost", 0x08000100)
+    services.AXUIElementSetMessagingTimeout(app, 0.5)
+    done = services.AXUIElementSetAttributeValue(app, name, pointer.in_dll(core, "kCFBooleanTrue")) == 0
+    core.CFRelease(name)
+    core.CFRelease(app)
+    return done
 
 
 class ChromeError(RuntimeError):
@@ -507,6 +526,8 @@ class Chrome:
     def raise_page(self):
         """Bring the page it is working on to the front, and Chrome with it."""
         self.send("Page.bringToFront", self.page.session)
+        if sys.platform == "darwin" and (process := self.process()):  # a Chrome that was started behind stays behind with that alone
+            to_front(process)
 
     def place(self, mark):
         """Where a control is on the whole screen, for showing a cursor there. None for a tab or a dialog."""
