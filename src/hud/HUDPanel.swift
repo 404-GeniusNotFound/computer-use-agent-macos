@@ -743,7 +743,7 @@ class BridgeIPCClient {
 class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     static let shared = SpeechRecognizerManager()
 
-    private let audioEngine = AVAudioEngine()
+    private var audioEngine = AVAudioEngine()
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -787,6 +787,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
             audioEngine.prepare()
         }
 
+        NotificationCenter.default.addObserver(self, selector: #selector(soundDevicesChanged(_:)), name: .AVAudioEngineConfigurationChange, object: nil)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleConfigDidChange(_:)),
@@ -901,19 +902,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         }
         self.recognitionRequest = request
 
-        let inputNode = audioEngine.inputNode
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] (buffer, _) in
-            self?.recognitionRequest?.append(buffer)
-            self?.computeRMS(buffer: buffer)
-        }
-
-        if !audioEngine.isRunning {
-            audioEngine.prepare()
-            try audioEngine.start()
-        }
+        try startMicrophone()
         isRecording = true
         self.lastVoiceActivityTime = Date()
 
@@ -956,16 +945,46 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
             guard let self = self, self.isRecording else { return }
             self.heard(text)
         }
-        let inputNode = audioEngine.inputNode
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputNode.outputFormat(forBus: 0)) { [weak self] (buffer, _) in
-            OpenEars.shared.hear(buffer)
+        do { try startMicrophone() } catch {
+            OpenEars.shared.cancel()
+            throw error
+        }
+        isRecording = true
+        lastVoiceActivityTime = Date()
+    }
+
+    /// Always on a new engine. An older one keeps the sample rate of the microphone that was there when it was made,
+    /// and after a headset is connected or taken off, `installTap` ends the whole app over the difference.
+    private func startMicrophone() throws {
+        audioEngine = AVAudioEngine()
+        let microphone = audioEngine.inputNode, format = microphone.outputFormat(forBus: 0), device = microphone.inputFormat(forBus: 0)
+        guard Self.canListen(rate: format.sampleRate, channels: format.channelCount, deviceRate: device.sampleRate) else {
+            throw NSError(domain: "AntigravityHUD", code: -2, userInfo: [NSLocalizedDescriptionKey: "I can't hear the microphone. Check which one is chosen in System Settings, Sound."])
+        }
+        let open = usingOpenModel
+        microphone.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] (buffer, _) in
+            if open { OpenEars.shared.hear(buffer) } else { self?.recognitionRequest?.append(buffer) }
             self?.computeRMS(buffer: buffer)
         }
         audioEngine.prepare()
         try audioEngine.start()
-        isRecording = true
-        lastVoiceActivityTime = Date()
+    }
+
+    static func canListen(rate: Double, channels: AVAudioChannelCount, deviceRate: Double) -> Bool {
+        rate > 0 && channels > 0 && rate == deviceRate
+    }
+
+    /// A microphone or headset came or went while someone speaks: go on with the one that is there now.
+    @objc private func soundDevicesChanged(_ notification: Notification) {
+        guard let changed = notification.object as? AVAudioEngine else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, changed === self.audioEngine, self.isRecording else { return }
+            self.audioEngine.stop()
+            do { try self.startMicrophone() } catch {
+                self.stopRecording()
+                self.onError?(error)
+            }
+        }
     }
 
     /// Stop the microphone and hand over everything that was said, including the last words.
@@ -1215,7 +1234,6 @@ class GlobalHotkeyManager {
 
     private var chosenRef: EventHotKeyRef?
     private var chosen = ""
-    private var optionSpaceRef: EventHotKeyRef?
     private var escapeRef: EventHotKeyRef?
     private var localMonitor: Any?
     private var globalMonitor: Any?
@@ -1231,7 +1249,7 @@ class GlobalHotkeyManager {
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hkID)
 
             DispatchQueue.main.async {
-                if hkID.id == 1 || hkID.id == 4 {
+                if hkID.id == 4 {
                     manager.onOptionSpacePressed?()
                 } else if hkID.id == 2 {
                     manager.onEscapePressed?()
@@ -1240,8 +1258,6 @@ class GlobalHotkeyManager {
             return noErr
         }, 1, &eventType, selfPtr, nil)
 
-        // Option+Space always works, because Spotlight may already own Command+Space (keyCode 49, cmdKey = 0x0100)
-        RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), EventHotKeyID(signature: OSType(0x41475631), id: 1), GetApplicationEventTarget(), 0, &optionSpaceRef)
         registerChosenShortcut()
         NotificationCenter.default.addObserver(forName: HUDConfigManager.configDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.registerChosenShortcut()
@@ -1256,10 +1272,6 @@ class GlobalHotkeyManager {
             }
             if event.keyCode == 36 { // Return
                 self?.onReturnPressed?()
-                return nil
-            }
-            if event.keyCode == 49 && (event.modifierFlags.contains(.command) || event.modifierFlags.contains(.option) || event.modifierFlags.contains(.control)) { // Command+Space, Option+Space or Control+Space
-                self?.onOptionSpacePressed?()
                 return nil
             }
             return event
@@ -1278,15 +1290,15 @@ class GlobalHotkeyManager {
         }
     }
 
-    /// The shortcut picked in the settings, in addition to Option+Space.
+    /// The one shortcut picked in the settings. No other is taken, because other apps use Option+Space and Command+Space themselves.
     private func registerChosenShortcut() {
         let wanted = HUDConfigManager.shared.config.hotkey
         guard wanted != chosen else { return }
         if let ref = chosenRef { UnregisterEventHotKey(ref) }
         chosenRef = nil
         chosen = wanted
-        let keys = ["command_space": cmdKey, "control_space": controlKey, "command_shift_space": cmdKey | shiftKey]
-        guard let modifiers = keys[wanted] else { return }  // Option+Space is already there
+        let keys = ["control_option_space": controlKey | optionKey, "command_space": cmdKey, "control_space": controlKey, "option_space": optionKey, "command_shift_space": cmdKey | shiftKey]
+        guard let modifiers = keys[wanted] else { return }  // "none"
         RegisterEventHotKey(UInt32(kVK_Space), UInt32(modifiers), EventHotKeyID(signature: OSType(0x41475634), id: 4), GetApplicationEventTarget(), 0, &chosenRef)
     }
 
@@ -1307,10 +1319,6 @@ class GlobalHotkeyManager {
             UnregisterEventHotKey(ref)
             chosenRef = nil
             chosen = ""
-        }
-        if let ref = optionSpaceRef {
-            UnregisterEventHotKey(ref)
-            optionSpaceRef = nil
         }
         holdEscape(false)
         if let monitor = localMonitor {
@@ -2029,6 +2037,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             HUDConfigManager.shared.update { $0.mode = "conversational" }
         }
 
+        if !UserDefaults.standard.bool(forKey: "FreeShortcut") {  // once: Command+Space was the default, but belongs to Spotlight
+            UserDefaults.standard.set(true, forKey: "FreeShortcut")
+            if HUDConfigManager.shared.config.hotkey == "command_space" { HUDConfigManager.shared.update { $0.hotkey = "control_option_space" } }
+        }
         setupHotkeys()
         if !AgentProcess.needed || (Permissions.microphone && Permissions.speech) { setupSpeech() }
         setupConversationalMode()
@@ -2347,6 +2359,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             try SpeechRecognizerManager.shared.startRecording()
         } catch {
             print("[HUD] Failed to start speech recognition: \(error)")
+            panel.dismissUnlessWorking()
+            commandPanel.show(answer: error.localizedDescription)
         }
     }
 
@@ -2526,7 +2540,7 @@ func runSelfTests() -> Int32 {
 
     // Test 3: Carbon Hotkey Setup
     GlobalHotkeyManager.shared.registerHotkeys()
-    print("✓ Test 3: Carbon Command+Space, Option+Space & Esc Hotkey Registration PASSED")
+    print("✓ Test 3: Shortcut & Esc Registration PASSED")
 
     // Test 4: TTS & Speech Synthesizer Initialization
     let tts = LocalTTSManager.shared
@@ -2622,7 +2636,7 @@ func runSelfTests() -> Int32 {
 
     // Test 7: HUDConfig Codable, Clamping & Atomic Persistence
     let configMgr = HUDConfigManager.shared
-    assert(HUDConfig.default.hotkey == "command_space", "FAIL: Default hotkey must be command_space")
+    assert(HUDConfig.default.hotkey == "control_option_space", "FAIL: the default shortcut must be one that Spotlight and other assistants leave free")
     assert(configMgr.config.vadSilenceThreshold >= 0.8 && configMgr.config.vadSilenceThreshold <= 4.0, "FAIL: vadSilenceThreshold out of bounds")
     let initialMode = configMgr.config.mode
     configMgr.update { $0.mode = "conversational" }
@@ -2886,6 +2900,16 @@ func runSelfTests() -> Int32 {
     hidden.endWork(after: 0)
     hidden.dismiss(animated: true)
     assert(!hidden.isVisible && !GlobalHotkeyManager.shared.holdsEscape, "FAIL: Escape must go back to the other apps")
+    let wide = NSRect(x: 0, y: 0, width: 1000, height: 800)
+    assert(CommandPanel.hangs(NSRect(x: 0, y: 740, width: 380, height: 52), on: wide) && !CommandPanel.hangs(NSRect(x: 0, y: 24, width: 380, height: 52), on: wide), "FAIL: at the top the bar must grow downwards")
+    if let area = NSScreen.main?.visibleFrame {
+        command.setFrameOrigin(NSPoint(x: area.minX + 20, y: area.maxY - 8 - command.frame.height))
+        let upper = command.frame.maxY
+        command.show(answer: "One\nTwo\nThree\nFour")
+        assert(abs(command.frame.maxY - upper) < 1, "FAIL: the upper edge must stay where it is at the top of the screen")
+    }
+    assert(SpeechRecognizerManager.canListen(rate: 48000, channels: 1, deviceRate: 48000) && !SpeechRecognizerManager.canListen(rate: 48000, channels: 1, deviceRate: 24000)
+           && !SpeechRecognizerManager.canListen(rate: 0, channels: 0, deviceRate: 0), "FAIL: a microphone with another sample rate, or none, must not end the app")
     var closed = 0
     command.onClose = { closed += 1; command.orderOut(nil) }
     command.contentView?.layoutSubtreeIfNeeded()

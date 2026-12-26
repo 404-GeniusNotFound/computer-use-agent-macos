@@ -50,7 +50,7 @@ def window(title, *marks):
 
 
 class TestSeeingAndShowing(unittest.TestCase):
-    """What Sathvik missed on the first day with the app: it could not see an open window, and nobody could see it work."""
+    """The first day with the app: it could not see an open window, and nobody could see it work."""
 
     def settings(self, page, *marks, answer="yes"):
         agent, task, asked = begin(window(f"System Settings: {page}", *marks), window(f"System Settings: {page}"), answer=answer)
@@ -294,7 +294,7 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
         self.assertEqual((agent.tools.done, asked), (["press AXCloseButton"], ["I'm about to close TextEdit: Plans. Shall I?"]))
 
     def test_talk_in_the_room_is_no_answer_and_goes_nowhere(self):
-        """On Sathvik's Mac it asked aloud, took what someone nearby was saying for the answer, and passed it on to Gemini."""
+        """Other people's voices must not count as an answer to a question that it asked aloud."""
         note, talk = window("TextEdit: Plans", mark(3, "Delete", "button")), "okay so tomorrow we could meet Priya at the station"
         for heard, done, times in ((talk, [], 2), ("yes", ["press Delete"], 1), ("Yes, delete it.", ["press Delete"], 1), ("no", [], 1)):
             agent, task, asked = self.in_app(note, window("TextEdit: Other"))

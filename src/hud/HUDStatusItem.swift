@@ -90,20 +90,11 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     // MARK: - Menu Bar Button Action
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else {
-            toggleSettingsPopover(sender)
-            return
-        }
-
-        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             showContextMenu(sender)
         } else {
-            toggleSettingsPopover(sender)
+            onShowPanel?()  // never closes it: closing also stops a task
         }
-    }
-
-    func toggleSettingsPopover(_ anchorView: NSView) {
-        SettingsPopover.shared.toggle(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
     }
 
     // MARK: - Contextual Menu
@@ -155,9 +146,8 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
 
         // 4. Voice Trigger
         let config = HUDConfigManager.shared.config
-        let hotkey = config.hotkey
-        let hotkeyDisplay = hotkey == "command_space" ? "⌘Space" : (hotkey == "option_space" ? "⌥Space" : (hotkey == "command_shift_space" ? "⇧⌘Space" : "⌃Space"))
-        let voiceItem = NSMenuItem(title: "Speak a Task (\(hotkeyDisplay))", action: #selector(menuTriggerVoice), keyEquivalent: "")
+        let shortcut = ["control_option_space": " (⌃⌥Space)", "command_space": " (⌘Space)", "control_space": " (⌃Space)", "option_space": " (⌥Space)", "command_shift_space": " (⇧⌘Space)"][config.hotkey] ?? ""
+        let voiceItem = NSMenuItem(title: "Speak a Task\(shortcut)", action: #selector(menuTriggerVoice), keyEquivalent: "")
         voiceItem.target = self
         menu.addItem(voiceItem)
 

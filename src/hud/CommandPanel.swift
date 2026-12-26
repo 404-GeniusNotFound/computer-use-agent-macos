@@ -147,21 +147,27 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         button.setContentHuggingPriority(.required, for: .horizontal)
     }
 
-    /// Where it was left, or at the bottom in the middle the first time.
+    /// Where it was left, or at the top in the middle the first time. In the upper half of the screen its upper edge stays, and it grows downwards.
     private func place() {
         guard let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
-        var corner = NSPoint(x: screen.midX - frame.width / 2, y: screen.minY + 24)
-        if let saved = UserDefaults.standard.string(forKey: "PanelCorner") {
-            let point = NSPointFromString(saved)
+        var corner = NSPoint(x: screen.midX - frame.width / 2, y: screen.maxY - 8 - frame.height)
+        if let saved = UserDefaults.standard.string(forKey: "BarPlace") {
+            var point = NSPointFromString(saved)
+            if UserDefaults.standard.bool(forKey: "BarHangs") { point.y -= frame.height }
             let there = NSRect(origin: point, size: frame.size)
             if NSScreen.screens.contains(where: { $0.visibleFrame.contains(there) }) { corner = point }
         }
         setFrameOrigin(corner)
     }
 
+    static func hangs(_ frame: NSRect, on screen: NSRect) -> Bool { frame.midY > screen.midY }
+
     override func mouseUp(with event: NSEvent) {
         super.mouseUp(with: event)
-        UserDefaults.standard.set(NSStringFromPoint(frame.origin), forKey: "PanelCorner")
+        guard let screen = (screen ?? NSScreen.main)?.visibleFrame else { return }
+        let hangs = Self.hangs(frame, on: screen)
+        UserDefaults.standard.set(hangs, forKey: "BarHangs")
+        UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: frame.minX, y: hangs ? frame.maxY : frame.minY)), forKey: "BarPlace")
     }
 
     private func refresh() {
@@ -200,11 +206,14 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         spinner.isHidden = !busy || !question.isEmpty
         message.preferredMaxLayoutWidth = Self.width - 32 - (spinner.isHidden ? 0 : 24) - (clear.isHidden ? 0 : 28)
 
-        // It grows upwards from where it stands, and stays on the screen.
+        // It grows towards the middle of the screen, and stays on it.
         guard let content = contentView else { return }
         content.layoutSubtreeIfNeeded()
         var new = NSRect(origin: frame.origin, size: NSSize(width: Self.width, height: content.fittingSize.height))
-        if let top = (screen ?? NSScreen.main)?.visibleFrame.maxY, new.maxY > top { new.origin.y = top - new.height }
+        if let area = (screen ?? NSScreen.main)?.visibleFrame {
+            if Self.hangs(frame, on: area) { new.origin.y = frame.maxY - new.height }
+            new.origin.y = max(min(new.origin.y, area.maxY - new.height), area.minY)
+        }
         if new != frame { setFrame(new, display: true) }
         invalidateShadow()
     }

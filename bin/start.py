@@ -177,7 +177,7 @@ def start_panel():
                 time.sleep(0.5)
             if bridge.poll() is not None:
                 return 1
-        print("\nReady. Click the panel and type a task, or press Option+Space and say \"open Calculator\". Escape stops it.\n"
+        print("\nReady. Click the panel and type a task, or click the microphone and say \"open Calculator\". Escape stops it.\n"
               "Allow the microphone when macOS asks. The listening model needs about half a minute after each start. The first start downloads the voices and the listening model, about 1 GB;\n"
               "until then Apple's voice and listening are used. Leave this window open. Control+C ends the agent.\n", flush=True)
         threading.Thread(target=tell_when_listening_is_ready, daemon=True).start()

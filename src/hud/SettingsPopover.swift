@@ -395,6 +395,10 @@ final class SettingsViewController: NSViewController {
         hotkeyCard.addSubview(hotkeyTitle)
 
         hotkeyPopUp = NSPopUpButton(frame: NSRect(x: 14, y: 55, width: 316, height: 26), pullsDown: false)
+        hotkeyPopUp.addItem(withTitle: "⌃⌥ Space (Control + Option + Space)")
+        hotkeyPopUp.lastItem?.representedObject = "control_option_space"
+        hotkeyPopUp.addItem(withTitle: "None")
+        hotkeyPopUp.lastItem?.representedObject = "none"
         hotkeyPopUp.addItem(withTitle: "⌘ Space (Command + Space)")
         hotkeyPopUp.lastItem?.representedObject = "command_space"
         hotkeyPopUp.addItem(withTitle: "⌃ Space (Control + Space)")

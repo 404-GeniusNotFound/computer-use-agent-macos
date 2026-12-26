@@ -69,7 +69,7 @@ public func deleteGeminiKeyFromKeychain() -> Bool {
 // MARK: - HUD Configuration Model
 
 struct HUDConfig: Codable, Equatable {
-    var hotkey: String               // "command_space", "control_space", "option_space", "command_shift_space"
+    var hotkey: String               // "control_option_space", "command_space", "control_space", "option_space", "command_shift_space", "none"
     var voiceIdentifier: String      // AVSpeechSynthesisVoice identifier
     var voiceName: String            // AVSpeechSynthesisVoice name (e.g. "Ava (Premium)")
     var mode: String                 // "single_shot" vs "conversational"
@@ -95,7 +95,7 @@ struct HUDConfig: Codable, Equatable {
     }
 
     init(
-        hotkey: String = "command_space",
+        hotkey: String = "control_option_space",
         voiceIdentifier: String = "com.apple.voice.premium.en-US.Ava",
         voiceName: String = "Ava (Premium)",
         mode: String = "single_shot",
@@ -131,7 +131,7 @@ struct HUDConfig: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defVoice = HUDConfig.defaultVoice()
-        self.hotkey = try container.decodeIfPresent(String.self, forKey: .hotkey) ?? "command_space"
+        self.hotkey = try container.decodeIfPresent(String.self, forKey: .hotkey) ?? "control_option_space"
         let decodedId = try container.decodeIfPresent(String.self, forKey: .voiceIdentifier)
         let decodedName = try container.decodeIfPresent(String.self, forKey: .voiceName)
 
