@@ -370,6 +370,7 @@ class AXDaemon:
         # RAM Cache for indexed marks: mark_id -> {ref, pid, bounds, center, role, title, ...}
         self._mark_cache: Dict[int, Dict[str, Any]] = {}
         self._cache_lock = threading.Lock()
+        self._own_socket = None  # its number, to tell it from one that another daemon has put in its place
         self._pids: Dict[str, Tuple[int, str]] = {}  # with the program, to notice when the number belongs to another one
         self._last_index_time: float = 0.0
         self._last_app_name: str = ""
@@ -1087,7 +1088,7 @@ class AXDaemon:
                 for mid, info in self._mark_cache.items():
                     r_match = (not role) or (info.get("role", "").lower() == role.lower())
                     t_match = (not q_low) or (q_low in info.get("title", "").lower())
-                    if r_match and t_match:
+                    if r_match and t_match and (not app_name or self.mock or info.get("app_name", "").lower() == app_name.lower()):
                         match_mark = mid
                         break
 
@@ -1595,12 +1596,13 @@ class AXDaemon:
         # Security invariant: socket permission 0700
         os.chmod(self.socket_path, 0o700)
         self._server_sock.listen(16)
+        self._own_socket = os.stat(self.socket_path).st_ino
         self._running = True
 
         print(f"🚀 Antigravity Resident AXDaemon running on {self.socket_path} (PID {os.getpid()})")
 
         def run_loop():
-            while self._running:
+            while self._running and self._is_reachable():
                 try:
                     r, _, _ = select.select([self._server_sock], [], [], 0.5)
                     if r and self._running:
@@ -1619,6 +1621,13 @@ class AXDaemon:
             self._server_thread = threading.Thread(target=run_loop, daemon=True)
             self._server_thread.start()
 
+    def _is_reachable(self) -> bool:
+        """Whether the socket under its name is still its own. After another daemon took its place nobody can ask this one any more, so it ends."""
+        try:
+            return os.stat(self.socket_path).st_ino == self._own_socket
+        except OSError:
+            return False
+
     def stop(self):
         """Clean shutdown releasing all resources and unlinking socket."""
         self._running = False
@@ -1630,12 +1639,8 @@ class AXDaemon:
                 pass
             self._server_sock = None
 
-        if os.path.exists(self.socket_path) or os.path.lexists(self.socket_path):
-            try:
-                os.unlink(self.socket_path)
-            except OSError:
-                pass
-
+        if self._own_socket and os.path.exists(self.socket_path) and not self._is_reachable():
+            return  # the socket and the token belong to the one that took its place
         self.security.cleanup()
 
 

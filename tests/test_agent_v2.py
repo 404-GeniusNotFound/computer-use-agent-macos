@@ -427,6 +427,21 @@ class TestWhichProgram(unittest.TestCase):
             self.assertEqual(ax_daemon.AXDaemon.get_pid_for_name(known, "Code"), 53)
             self.assertEqual(known._pids, {"Code": (53, programs[53])})
 
+    def test_a_window_reader_ends_when_another_took_its_place_and_leaves_that_one_alone(self):
+        from daemon.ax_daemon import AXDaemon
+        with tempfile.TemporaryDirectory() as folder:
+            place = os.path.join(folder, "s")
+            old, new = (AXDaemon(socket_path=place, mock=True) for _ in range(2))
+            old.start()
+            os.unlink(place)
+            new.start()
+            old._server_thread.join(3)
+            self.assertFalse(old._server_thread.is_alive())
+            old.stop()
+            self.assertTrue(os.path.exists(place) and new._server_thread.is_alive())
+            new.stop()
+            self.assertFalse(os.path.exists(place))
+
     def test_a_private_app_is_not_read_under_another_name(self):
         for program, readable in (("Claude", False), ("iTerm", False), ("System Settings", True), ("Notes", True)):
             tools = v2.Tools()
