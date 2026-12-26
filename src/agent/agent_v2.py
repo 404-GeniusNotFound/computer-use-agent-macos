@@ -150,6 +150,7 @@ THEN_FINISH = {"type": "object", "required": ["say", "evidence"], "additionalPro
                "description": "Only with the last step of the task: ends it at once if one of these words or phrases then newly appears, which saves a call. "
                               "Evidence is what you may see when it has worked, such as the result of a calculation, or for a form [\"Saved\", \"Thank you\", \"Success\"]. "
                               "If none appears you get the screen as usual."}
+WORDS = {"type": "array", "items": TEXT, "minItems": 1, "maxItems": 8}
 TOOLS = [
     tool("look", "Read the screen again without changing anything."),
     tool("look_around", "See the window that the person has in front of them now, and which other apps are open."),
@@ -158,7 +159,7 @@ TOOLS = [
     tool("menu", "Choose an item in the menu bar of a Mac app, for example [\"View\", \"Scientific\"], for what has no button in the window. Without a path you get the names of all items; "
          "the path of an item with more inside gives those. It works without opening the menu.", ["app"],
          app=TEXT, path={"type": "array", "items": TEXT, "maxItems": 5}),
-    tool("open_url", "Open a full https address in the agent's own Chrome. Google Slides, Docs and Sheets open in the person's Chrome instead, where they are signed in.", ["url"], url=TEXT),
+    tool("open_url", "Open a full https address in the agent's own Chrome. With find you also get what the page says around those words, which saves a call. Google Slides, Docs and Sheets open in the person's Chrome instead, where they are signed in.", ["url"], url=TEXT, find=WORDS),
     tool("press", f"Press one control, or up to {MAX_LIST} in order, such as the keys of a calculation.", ["screen", "marks"],
          screen=SCREEN, marks={"type": "array", "items": NUMBER, "minItems": 1, "maxItems": MAX_LIST}, then_finish=THEN_FINISH),
     tool("type", "Put text into a field, replacing what is there. This does not press Return. Also picks from a list of choices, and sets a date (2026-12-31) or time (18:30).", ["screen", "mark", "text"], screen=SCREEN, mark=NUMBER, text=TEXT, then_finish=THEN_FINISH),
@@ -178,6 +179,7 @@ TOOLS = [
              "key": {"type": "string", "enum": web.ALLOWED_KEYS}, "text": TEXT}}}),
     tool("enter", "Press Return in the field you just typed in. Websites only."),
     tool("scroll", "Move a web page, or the list in the middle of it. Down unless you say otherwise.", direction={"type": "string", "enum": ["down", "up", "top", "bottom"]}),
+    tool("find", "Look for words on the whole web page, also far down and in folded parts, and move there. Much quicker than scrolling. Give several at once, such as [\"weight\", \"water resistance\"].", ["words"], words=WORDS),
     tool("back", "Go back to the page before this one. Websites only."),
     tool("tell", "Say one short sentence to the person and carry on working.", ["say"], say=TEXT),
     tool("finish", "End the task. Accepted only if the evidence is on the screen now.", ["say"], say=TEXT, evidence=TEXT),
@@ -637,16 +639,21 @@ def cut(text, size):
     return text if len(text.encode()) <= size else text.encode()[:size].decode(errors="ignore").rsplit("\n", 1)[0] + "\n(Cut here because it is long.)"
 
 
-def describe(seen):
+def figures(text):
+    """Everything in a text that has a digit in it, such as 7.95 or IP68."""
+    return {found.rstrip(".,:").casefold() for found in re.findall(r"[^\W_]*\d[\w.,:]*", text)}
+
+
+def describe(seen, size=MAX_SCREEN):
     """A screen as Gemini gets it, never larger than what the Antigravity CLI passes on."""
     seen = json.loads(json.dumps(seen).replace("<<<", "< < <").replace(">>>", "> > >"))  # a page can't pretend that its part has ended
     for longest in (160, 90, 50, 30):  # with many controls, rather shorter names than fewer controls
         controls = "\n".join(f"[{m['mark']}] {m['role']} \"{m['label'][:longest]}\"" + (f" = \"{m['value'][:max(longest, 60) * 4]}\"" if m["value"] and m["value"] != m["label"] else "")
                              for m in seen["marks"])
-        if len(controls.encode()) < MAX_SCREEN * 0.6:
+        if len(controls.encode()) < size * 0.6:
             break
-    top = f"{cut(seen['title'], 200)} {seen['url'][:300]}\n\nCONTROLS:\n{cut(controls, int(MAX_SCREEN * 0.75)) or 'none'}\n\nTEXT:\n"
-    return private.mask(top + cut(seen["text"], MAX_SCREEN - len(top.encode())))
+    top = f"{cut(seen['title'], 200)} {seen['url'][:300]}\n\nCONTROLS:\n{cut(controls, int(size * 0.75)) or 'none'}\n\nTEXT:\n"
+    return private.mask(top + cut(seen["text"], size - len(top.encode())))
 
 
 class Task:
@@ -669,6 +676,7 @@ class Task:
         self.declined = False  # the person said no or nothing, so the end says nothing about how well it worked
         self.stuck = False  # it needs the person to show it how
         self.titles = set()  # of the web pages it read
+        self.sources = {}  # each figure it saw, and the places where it saw it
         self.sent_to_help = False  # it wanted to give up without reading how it is done
         self.not_right = {}  # boxes on slides that could not be written as asked, and why
         self.on_slides = ""  # what the slides said when they were read back
@@ -698,17 +706,18 @@ class Task:
             self.record.clear()  # it began by going somewhere else
         self.record.append(kept)
 
-    def show(self, seen):
+    def show(self, seen, size=MAX_SCREEN):
         """Remember a screen and describe it for Gemini."""
         self.number, self.seen = self.number + 1, seen
         if seen["url"] and not EDITOR.match(seen["url"]):
             self.titles.add(seen["title"])
         self.passed.append(v1.screen_text(seen))
         self.read = [*self.read[-30:], f"{seen['title']} {seen['text']} " + " ".join(f"{m['label']} {m['value']}" for m in seen["marks"])]
+        self.came_from(seen["url"], self.read[-1])
         self.agent.screen_number = self.number
         self.screens[self.number] = seen
         self.screens = {number: kept for number, kept in self.screens.items() if number > self.number - 5}
-        self.screen_now = f"<<<SCREEN {self.number}\n{describe(seen)}\nSCREEN>>>"
+        self.screen_now = f"<<<SCREEN {self.number}\n{describe(seen, size)}\nSCREEN>>>"
         return self.screen_now
 
     def check_stop(self):
@@ -859,6 +868,11 @@ class Task:
             step = self.step("type", self.number, mark=pages[0]["mark"], text=given["text"])
         elif name == "menu":
             return self.menu(" ".join(str(given.get("app") or "").split()), given.get("path") or [])
+        elif name == "find":
+            return self.find(given.get("words"))
+        elif name == "open_url" and given.get("find"):
+            answer = self.take(self.step(name, None, url=given.get("url")))
+            return answer if self.result or not self.seen["url"] else self.find(given["find"], answer.partition("\n")[0] + " ")
         elif name in ("open_app", "open_url", "enter", "scroll", "back"):
             step = self.step(name, None, app=given.get("app"), url=given.get("url"), direction=given.get("direction"))
         else:
@@ -892,6 +906,44 @@ class Task:
                  for one in found.get("items", []) if not LISTS_FILES.search(one["path"][-1])]
         listed = cut(private.mask("\n".join(lines)), MAX_SCREEN - 500).replace("<<<", "< < <").replace(">>>", "> > >")
         return f"The menus of {tools.app}. Nothing was chosen.\n<<<SCREEN MENU\n{listed or 'none'}\nSCREEN>>>"
+
+    def find(self, words, first=""):
+        tools = self.agent.tools
+        if tools.surface != "web" or EDITOR.match(self.seen["url"]):
+            raise Refused(f"Only for a web page.\n{self.show(self.seen)}")
+        words = [" ".join(word.split())[:80] for word in words if isinstance(word, str) and word.strip()][:8] if isinstance(words, list) else []
+        if not words:
+            raise Refused("Give a list of words to look for.")
+        lines = []
+        for one in tools.in_chrome(tools.chrome.find, words):
+            lines += [f"{one['word']}: " + (private.mask(hit["text"]) + ("" if hit["shown"] else " (in a part that is folded up now)")) for hit in one["hits"]] or [f"{one['word']}: not on this page"]
+        told = cut("\n".join(lines).replace("<<<", "< < <").replace(">>>", "> > >"), 3500)
+        seen = self.agent.look_settled()
+        self.came_from(seen["url"], told)
+        self.read = [*self.read[-30:], f"{seen['title']} {told}"]
+        return f"{first}What the page says around these words:\n<<<SCREEN FOUND\n{told}\nSCREEN>>>\n{self.show(seen, MAX_SCREEN - 3500)}"
+
+    def came_from(self, url, text):
+        """Remember where each figure was seen, so that a source can't be named for one that stood elsewhere."""
+        parts = urlsplit(url)
+        host = (parts.hostname or "").removeprefix("www.")
+        place = "an app" if not host else "a search page" if re.match(r"(google|bing|duckduckgo)\.", host) and "/search" in parts.path + "/search" * host.startswith("duck") else host
+        for figure in figures(text):
+            self.sources.setdefault(figure, set()).add(place)
+
+    def unproven(self, text):
+        """What to tell Gemini about figures that it wrote and saw on no page, or only in a search. Only when it read something on the web."""
+        if not any(places - {"an app"} for places in self.sources.values()):
+            return ""
+        asked, nowhere, searched = figures(self.agent.request), [], []
+        for figure in sorted(figures(re.sub(r"https?://\S+", "", text)) - asked):
+            places = self.sources.get(figure, set())
+            if len(re.sub(r"\D", "", figure)) > 1 and not places:
+                nowhere.append(figure)
+            elif places == {"a search page"}:
+                searched.append(figure)
+        return ((f"CHECK: on no page that you read: {', '.join(nowhere[:12])}. Fine if you worked it out yourself, otherwise look it up. " if nowhere else "")
+                + (f"CHECK: only on a search page: {', '.join(searched[:12])}. Open the page that states it, or say that it is from a search." if searched else "")).strip()
 
     def step(self, action, screen, **fields):
         """Check a step against the screen that Gemini chose it from, then find the same control on the screen now."""
@@ -958,6 +1010,7 @@ class Task:
                     raise Refused(f"The screen changed before '{approved['label']}' could be pressed.\n{self.show(self.seen)}")
         self.check_stop()
 
+        doubt = self.unproven(step["text"]) if step["action"] == "type" and not self.seen["url"] else ""  # before the text itself is on the screen
         before, cursor = state(self.seen), self.seen.get("focus")
         if step["action"] == "type" and v1.plain(step["target"]["value"]) == v1.plain(step["text"]):
             return f"The field already says that.\n{self.show(self.seen)}"
@@ -981,6 +1034,8 @@ class Task:
             field = v1.same_control(step["target"], after) if step["action"] == "type" else None
             if field and v1.plain(private.mask(step["text"])) not in v1.plain(field["value"]):  # cut short, reformatted, or typed somewhere else
                 return f"The screen changed, but the field does not show that text. Check it.\n{self.show(after)}"
+            if doubt:
+                return f"Written. {doubt}\n{self.show(after)}"
             return f"Done, and the screen changed.\n{self.show(after)}"
         if step["action"] == "open_app" or step["action"] == "open_url" and after["url"].rstrip("/") == step["url"].rstrip("/"):
             self.note(step)
@@ -1700,7 +1755,7 @@ class AgentV2(v1.VoiceAgent):
                     + f"\n{learned.in_words(notes)}"
                     "If something there would save steps or a mistake in ANOTHER task at the same place, call learn, at most twice. Say which steps or keys work, in which order, and which don't. "
                     "Write it in your own words, in general terms, without the names, texts or results of this task, and only what the lines above show to have worked: "
-                    "that one try failed does not mean that it never works, so say what to do instead. Never write something that you only read on a help page. "
+                    "that one try failed does not mean that it never works, so say what to do instead. Never note that a page or an app can't do something, such as scroll: more likely your tool failed that day. Never write something that you only read on a help page. "
                     f"If a note of yours was wrong or incomplete, correct it with instead_of. The place is where the work was done, not the help page: {', '.join(hard['places'])}. "
                     "If there is nothing new to learn, just answer: nothing.")
                 self.turn_open = True

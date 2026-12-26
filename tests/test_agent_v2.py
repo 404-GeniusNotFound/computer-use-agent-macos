@@ -753,6 +753,16 @@ class TestDisplay(unittest.TestCase):
         agent.thread.join(5)
         self.assertEqual(shown, [{"text": "Thinking"}, {"text": "Opening example.com", "app": "Chrome", "window": ""}, {"done": 1.5}])
 
+    def test_a_figure_that_stood_on_no_page_is_pointed_out(self):
+        _, task, _ = begin(screen(text="x"))
+        self.assertEqual(task.unproven("about 1,234 people"), "")  # it has read nothing on the web
+        task.came_from("https://store.google.com/product/pixel_10_specs", "Weight 204 g, 422 ppi.")
+        task.came_from("https://www.google.com/search?q=pixel+10+water", "The Pixel 10 has IP68 and weighs 204 g")
+        task.came_from("", "816")
+        said = task.unproven("Weight 204 g, 422 ppi, IP68, 8.6 mm, 816, from https://store.google.com/77")
+        self.assertEqual(said, "CHECK: on no page that you read: 8.6. Fine if you worked it out yourself, otherwise look it up. "
+                               "CHECK: only on a search page: ip68. Open the page that states it, or say that it is from a search.")
+
     def test_a_manual_is_known_by_its_name_or_address(self):
         for name, is_one in (("Manual", True), ("https://help.desmos.com/", True), ("Desmos Docs", True), ("Next", False), ("helpful people", False)):
             self.assertEqual(bool(v2.HELP.search(name)), is_one, name)

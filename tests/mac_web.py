@@ -44,6 +44,8 @@ PAGES = {
         <script>const log=[],add=t=>{log.push(t);r.textContent=log.join(' ')};e.focus();
         e.addEventListener('beforeinput',ev=>{ev.preventDefault();if(ev.inputType=='insertText')add('['+ev.data+']')});
         addEventListener('keydown',ev=>{ev.preventDefault();add((ev.ctrlKey?'Ctrl+':'')+(ev.shiftKey?'Shift+':'')+ev.key);if(ev.key=='End')d.hidden=false})</script>""",
+    "/specs": "<!doctype html><style>body{overflow-y:auto}</style><title>Specs</title>" + "".join(f"<p>Line {n} of many.</p>" for n in range(200))
+              + "<table><tr><th>Weight</th><td><b>204</b> g</td></tr></table><details><summary>More</summary><p>Water resistance IP68</p></details><button>Buy</button>",
     "/cells": START + """<input id=a aria-label=First><input aria-label="Card number"><button onclick="r.textContent='Pressed'">Go</button><p id=r>Nothing yet</p>
         <script>a.focus();document.onkeydown=e=>{if(document.activeElement===document.body)r.textContent='Shortcut '+e.key};oninput=()=>r.textContent='Now '+a.value</script>""",
     "/inner": "<input aria-label=Coupon oninput=\"parent.r.textContent='Coupon '+value\">",
@@ -128,6 +130,11 @@ def main():
         step("press", "Order", screen=task.number, marks=[next(m["mark"] for m in task.seen["marks"] if m.get("tab"))])
         step("press", "Delete all orders?", screen=task.number, marks=[number("Clean up")])
         step("press", "Kept", screen=task.number, marks=[number("Cancel")])
+        step("open_url", "Line 0 ", url=f"{base}/specs")
+        step("scroll", "Weight", direction="bottom")  # the overflow of the body belongs to the whole page
+        step("open_url", "Weight: Weight 204 g\nwater resistance: MoreWater resistance IP68 (in a part that is folded up now)\nprice: not on this page", url=f"{base}/specs?2", find=["Weight", "water resistance", "price"])
+        step("find", "price: not on this page", words=["price", "water resistance"])
+        step("find", "(in a part that is folded up now)", words=["water resistance"])
         step("open_url", "Empty", url=f"{base}/editor")
         step("editor", "Return could send", wrong=True, items=[{"key": "Enter"}])
         step("editor", "7 ArrowRight", items=[{"text": "7"}, {"key": "ArrowRight"}])

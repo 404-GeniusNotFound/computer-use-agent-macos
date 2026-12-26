@@ -214,6 +214,8 @@ def main():
             brain.agent, brain.calls = agent, steps
         elif not agent.brain.available():
             sys.exit("The Antigravity CLI is not installed. ./bin/start says how to get it.")
+        if "--behind" in sys.argv:
+            agent.work_in_front(False)
         send = agent.brain.send
         agent.brain.send = lambda text, send=send: (told.append(text), send(text))
         if "secrets" in name:

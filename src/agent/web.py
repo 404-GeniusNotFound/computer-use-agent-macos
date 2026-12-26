@@ -158,10 +158,49 @@ MOVE = r"""
 (where => {
   let part = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
   while (part && !(part.scrollHeight > part.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(part).overflowY))) part = part.parentElement;
-  part = part || document.scrollingElement;
+  // The browser gives the overflow of the body to the whole page, unless the html element has its own. Then the body itself can't be scrolled.
+  if (!part || part === document.body && getComputedStyle(document.documentElement).overflowY === 'visible') part = document.scrollingElement;
   const far = {down: part.scrollTop + part.clientHeight * 0.8, up: part.scrollTop - part.clientHeight * 0.8, top: 0, bottom: part.scrollHeight};
   part.scrollTo({top: far[where], behavior: 'instant'});
 })(WHERE)"""
+
+
+# Where words stand on the whole page, also in parts that are folded up, and the page moved to the first of them.
+FIND = r"""
+(wanted => {
+  const tidy = s => s.replace(/\s+/g, ' ').trim(), blocks = [], seen = new Set();
+  const inline = el => /^(A|ABBR|B|CODE|EM|I|MARK|SMALL|SPAN|STRONG|SUB|SUP|U)$/.test(el.tagName);
+  const walk = root => {
+    const nodes = (root.ownerDocument || document).createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let node = nodes.nextNode(); node && blocks.length < 20000; node = nodes.nextNode()) {
+      if (node.nodeType === 1) { if (node.shadowRoot) walk(node.shadowRoot); continue; }
+      let el = node.parentElement;
+      if (!node.data.trim() || !el || el.closest('script,style,noscript,template')) continue;
+      while (inline(el) && el.parentElement) el = el.parentElement;
+      if (!seen.has(el)) { seen.add(el); blocks.push(el); }
+    }
+  };
+  walk(document.body || document.documentElement);
+  let first = null;
+  const found = wanted.map(word => {
+    const low = tidy(word).toLowerCase(), hits = [];
+    for (const el of blocks) {
+      const own = tidy(el.textContent), at = own.toLowerCase().indexOf(low);
+      if (at < 0 || hits.some(hit => hit.el.contains(el) || el.contains(hit.el))) continue;
+      let around = el, text = own;  // a heading or a cell says little without what stands beside it
+      while (text.length < 80 && around.parentElement && around.parentElement !== document.body && tidy(around.parentElement.textContent).length < 400) { around = around.parentElement; text = tidy(around.innerText || ''); if (!text.toLowerCase().includes(low)) text = tidy(around.textContent); }
+      const place = Math.max(0, text.toLowerCase().indexOf(low)), start = Math.max(0, place - 150);
+      const shown = el.checkVisibility ? el.checkVisibility({visibilityProperty: true}) : true;
+      hits.push({el, text: text.slice(start, place + 300), shown});
+      if (hits.length === 4) break;
+    }
+    hits.sort((a, b) => b.shown - a.shown);
+    if (!first && hits[0]?.shown) first = hits[0].el;
+    return {word, hits: hits.slice(0, 3).map(({text, shown}) => ({text, shown}))};
+  });
+  first?.scrollIntoView({block: 'center', behavior: 'instant'});
+  return found;
+})(WORDS)"""
 
 
 class ChromeError(RuntimeError):
@@ -528,6 +567,10 @@ class Chrome:
             return bool(self.run("navigator.userActivation?.hasBeenActive", page))
         except ChromeError:
             return False
+
+    def find(self, words):
+        """Where words stand on the page: [{word, hits: [{text, shown}]}]. The page moves to the first one."""
+        return self.run(FIND.replace("WORDS", json.dumps(words)), self.page)
 
     def move(self, direction):
         page = self.page
