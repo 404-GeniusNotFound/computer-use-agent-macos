@@ -40,6 +40,8 @@ def needs_thought(step, request):
         if re.search(r"\d", label):
             return not set(re.findall(r"\d", label)) <= set(re.findall(r"\d", request)) or len(label) > 2
         return role in CONTENT_ROLES or role in ("a", "link") and len(label.split()) > 3
+    if step["action"] == "menu":
+        return bool(re.search(r"\d", step["label"])) and not said_in(step["label"], request)
     if step["action"] == "open_url":  # an address may name the one thing that was right that day
         parts = urlsplit(step["url"])
         return bool(re.search(r"\d", parts.path)) or any(not said_in(value, request) for _, value in parse_qsl(parts.query))
@@ -113,7 +115,7 @@ def describe_rest(steps):
     """The steps that are left, for Gemini."""
     lines = []
     for step in steps:
-        what = step.get("app") or step.get("url") or (f"{step['role']} \"{step['label']}\"" if step.get("label") else step.get("direction", ""))
+        what = " > ".join(step.get("path", [])) or step.get("app") or step.get("url") or (f"{step['role']} \"{step['label']}\"" if step.get("label") else step.get("direction", ""))
         lines.append(f"- {step['action']} {what}" + (f": {step['text']}" if step.get("text") and not step.get("think") else "")
                      + (" (this depended on what the screen said, so work it out again)" if step.get("think") else ""))
     return "\n".join(lines) or "- check the result"

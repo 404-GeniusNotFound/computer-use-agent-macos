@@ -233,7 +233,7 @@ _INTERNED_NAMES = [
     'AXPress', 'AXConfirm', 'AXCancel', 'AXShowMenu', 'AXPick',
     'AXIncrement', 'AXDecrement',
     'AXFrontmost', 'AXRaise', 'AXMain',
-    'AXMenuBar', 'AXMenuItemCmdChar', 'AXMenuItemCmdModifiers'
+    'AXMenuBar', 'AXMenuItemCmdChar', 'AXMenuItemCmdModifiers', 'AXMenuItemMarkChar'
 ]
 
 _INTERNED_CFSTRS: Dict[str, Any] = {}
@@ -1088,6 +1088,66 @@ class AXDaemon:
                 if value:
                     _cf.CFRelease(value)
 
+    def menu(self, app_name: Optional[str] = None, path: Optional[List[str]] = None, press: bool = True) -> Dict[str, Any]:
+        """Read an app's own menu bar, or choose an item in it, without opening the menu or bringing the app to the front.
+        An item that has a submenu is not pressed. Its items are returned instead."""
+        path = [str(part) for part in path or []]
+        if self.mock:
+            return {"ok": True, "pressed": bool(path) and press, "items": []}
+        target_pid = self.get_pid_for_name(app_name or "")
+        if not target_pid:
+            return {"ok": False, "error": f"{app_name} is not open"}
+        app_elem = _ax.AXUIElementCreateApplication(target_pid)
+        owned: List[Any] = [app_elem]
+
+        def read(elem, name):
+            """An attribute, kept until this call is over, or None."""
+            found = c_void_p()
+            if _ax.AXUIElementCopyAttributeValue(elem, _INTERNED_CFSTRS[name], byref(found)) != 0 or not found.value:
+                return None
+            owned.append(found.value)
+            return found.value
+
+        def children(elem):
+            array = read(elem, 'AXChildren')
+            return [_cf.CFArrayGetValueAtIndex(array, n) for n in range(_cf.CFArrayGetCount(array))] if array else []
+
+        def inside(elem):
+            """The items of the menu that belongs to this title or item."""
+            return [(_cf_to_str(read(item, 'AXTitle')).strip(), item) for menu in children(elem) for item in children(menu)]
+
+        def same(one, other):
+            one, other = (" ".join(text.replace("...", "").replace("\u2026", "").split()).casefold() for text in (one, other))
+            return one == other
+
+        def listed(items, start):
+            return [{"path": [*start, title], "checked": bool(_cf_to_str(read(item, 'AXMenuItemMarkChar')).strip()), "more": bool(children(item))}
+                    for title, item in items if title]
+
+        try:
+            _ax.AXUIElementSetMessagingTimeout(app_elem, ctypes.c_float(2.0))
+            bar = read(app_elem, 'AXMenuBar')
+            if not bar:
+                return {"ok": False, "error": f"{app_name} has no menu that can be read"}
+            here = [(_cf_to_str(read(title, 'AXTitle')).strip(), title) for title in children(bar)[1:]]  # the first is the Apple menu
+            if not path:
+                return {"ok": True, "pressed": False, "items": [one for title, elem in here for one in listed(inside(elem), [title])]}
+            chosen = None
+            for depth, wanted in enumerate(path):
+                chosen = next((elem for title, elem in here if same(title, wanted)), None)
+                if not chosen:
+                    where = " > ".join(path[:depth]) or "the menu bar"
+                    return {"ok": False, "error": f"There is no '{wanted}' in {where}. There is: {', '.join(title for title, _ in here if title)[:600]}"}
+                here = inside(chosen)
+            if here or not press:
+                return {"ok": True, "pressed": False, "items": listed(here, path)}
+            err = _ax.AXUIElementPerformAction(chosen, _INTERNED_CFSTRS['AXPress'])
+            ok = err in (0, kAXErrorCannotComplete)
+            return {"ok": ok, "pressed": ok, "items": [], "error": None if ok else f"The menu item did not react ({err})"}
+        finally:
+            for value in reversed(owned):
+                _cf.CFRelease(value)
+
     def set_element_value(self, mark_id: Any, value: str, attribute: str = "AXValue") -> Dict[str, Any]:
         """Set attribute value on cached element."""
         t0 = time.perf_counter()
@@ -1265,6 +1325,9 @@ class AXDaemon:
 
         elif action == "new_document":
             return self.new_document(app_name=req.get("app_name"), pid=req.get("pid"))
+
+        elif action == "menu":
+            return self.menu(app_name=req.get("app_name"), path=req.get("path"), press=req.get("press", True))
 
         elif action == "click_pid":
             target_pid = req.get("pid")

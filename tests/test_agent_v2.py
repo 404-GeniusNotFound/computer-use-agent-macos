@@ -281,6 +281,45 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
         task.call("press", {"screen": task.number, "marks": [3]})
         self.assertEqual((agent.tools.done, asked), (["press AXCloseButton"], ["I'm about to close TextEdit: Plans. Shall I?"]))
 
+    def with_menu(self, *screens, **given):
+        agent, task, asked = self.in_app(*screens, **given)
+        inside = {(): [{"path": ["View", "Convert"], "checked": False, "more": True}, {"path": ["File", "Open Recent"], "checked": False, "more": True}],
+                  ("View",): [{"path": ["View", "Convert"], "checked": True, "more": True}]}
+
+        def menu(path, press=True):
+            if press:
+                agent.tools._move("menu " + " > ".join(path))
+            return {"items": inside.get(tuple(path), [])}
+        agent.tools.menu = menu
+        return agent, task, asked
+
+    def test_the_menu_bar_can_be_read_and_used(self):
+        agent, task, asked = self.with_menu(window("TextEdit: Plans"), window("TextEdit: Plans, wide"))
+        text, wrong = task.call("menu", {"app": "TextEdit"})
+        self.assertFalse(wrong, text)
+        self.assertIn("View > Convert (more inside)", text)
+        self.assertNotIn("Open Recent", text)
+        self.assertEqual(agent.tools.done, [])
+        text, wrong = task.call("menu", {"app": "TextEdit", "path": ["View", "Wide"]})
+        self.assertFalse(wrong, text)
+        self.assertEqual((agent.tools.done, asked), (["menu View > Wide"], []))
+        self.assertEqual(task.record[-1]["path"], ["View", "Wide"])
+
+    def test_the_menu_bar_asks_and_refuses_like_the_buttons(self):
+        for item, answer, done in (("Delete", "no", []), ("Print…", "no", []), ("Revert to Saved", "yes", ["menu File > Revert to Saved"])):
+            agent, task, asked = self.with_menu(window("TextEdit: Plans"), window("TextEdit: Other"), answer=answer)
+            task.call("menu", {"app": "TextEdit", "path": ["File", item]})
+            self.assertEqual((len(asked), agent.tools.done), (1, done), item)
+        for path in (["TextEdit", "Quit TextEdit"], ["File", "Close"], ["File", "Open Recent", "Diary"]):
+            agent, task, asked = self.with_menu(window("TextEdit: Plans"), window("TextEdit: Other"), answer="no")
+            task.call("menu", {"app": "TextEdit", "path": path})
+            self.assertEqual(agent.tools.done, [], path)
+        for app in ("System Settings", "Google Chrome", "Terminal"):
+            agent, task, _ = self.with_menu(window("TextEdit: Plans"))
+            _, wrong = task.call("menu", {"app": app, "path": ["View", "Wide"]})
+            self.assertTrue(wrong, app)
+            self.assertNotIn("menu View > Wide", agent.tools.done)
+
     def test_a_new_document(self):
         agent, task, _ = self.in_app(window("TextEdit: Plans", mark(1, "Plans", "TextArea", "Old words")), window("TextEdit: Untitled", mark(1, "", "TextArea")))
         text, wrong = task.call("new_document", {"app": "TextEdit"})

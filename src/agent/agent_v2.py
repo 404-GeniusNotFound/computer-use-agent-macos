@@ -69,6 +69,9 @@ SECRET_FIELD = re.compile(
     r"pass(word|code|phrase)|\bpin\b(?! ?code)|\botp\b|one[- ]time (code|password)|verification code|security code|\bcv[vc]\d?\b|card number", re.I)
 # What was open before belongs to the person, and closing it can lose their place or their work.
 CLOSES_WINDOW = re.compile(r"^\s*(AXCloseButton|close (window|all|button|tab|file)\b.*|quit\b.*)\s*$", re.I)
+# In a menu a word can do more than on a button. These ask first, on top of the lists above.
+RISKY_IN_MENU = re.compile(r"^\s*(print|revert|cut|paste|rename|move|undo|redo|empty|clear|close|log|turn|restore|import|quit|exit|force|hide others|minimi[sz]e all)\b", re.I)
+LISTS_FILES = re.compile(r"\b(open recent|recent items|services|history|bookmarks)\b", re.I)  # other things of the person's, not the app's own commands
 SAID_TO_CLOSE = re.compile(r"\b(close|quit|exit|shut)\b", re.I)
 FIRST_FIND = re.compile(r"\b(find|look up|search|check|read|get|copy|calculate|work out|add up|compare|summari[sz]e)\b", re.I)  # before there is anything to write
 WENT_WRONG = re.compile(r"\b(not|error|errors|fail(ed|ure)?|invalid|required|try again|wrong|unable|could ?n.t|can.?t|denied|unsaved)\b", re.I)
@@ -149,6 +152,9 @@ TOOLS = [
     tool("look_around", "See the window that the person has in front of them now, and which other apps are open."),
     tool("open_app", "Open or switch to a Mac app, for example Calculator or Notes. Chrome goes back to the web pages you had open, as you left them.", ["app"], app=TEXT),
     tool("new_document", "Start a new, empty document, note or window in a Mac app, such as TextEdit, and write text in it if you give any. Opens the app if needed.", ["app"], app=TEXT, text=TEXT, then_finish=THEN_FINISH),
+    tool("menu", "Choose an item in the menu bar of a Mac app, for example [\"View\", \"Scientific\"], for what has no button in the window. Without a path you get the names of all items; "
+         "the path of an item with more inside gives those. It works without opening the menu.", ["app"],
+         app=TEXT, path={"type": "array", "items": TEXT, "maxItems": 5}),
     tool("open_url", "Open a full https address in the agent's own Chrome. Google Slides, Docs and Sheets open in the person's Chrome instead, where they are signed in.", ["url"], url=TEXT),
     tool("press", f"Press one control, or up to {MAX_LIST} in order, such as the keys of a calculation.", ["screen", "marks"],
          screen=SCREEN, marks={"type": "array", "items": NUMBER, "minItems": 1, "maxItems": MAX_LIST}, then_finish=THEN_FINISH),
@@ -248,6 +254,10 @@ def in_words(url):
 
 def question_for(step, last_typed, seen):
     """The question to ask before a risky step, or '' if the step is safe. It names the place, as read from the screen."""
+    if step["action"] == "menu":
+        if RISKY_IN_MENU.search(step["target"]["label"]):
+            return f"In {seen['title'][:60].strip(' :')}: I'm about to choose {step['target']['label'][:60]} in the menu. Shall I?"
+        step = {**step, "action": "press"}
     question = v1.question_for(step, last_typed)
     if not question and step["action"] == "press":
         label = step["target"]["label"].replace("’", "'")
@@ -497,6 +507,11 @@ class Tools(v1.Tools):
         """The app's own Command+N, chosen from its menu, so that it works behind other windows and in every language."""
         self.call("native_app_actuate", action="new_document", app_name=self.app)
 
+    def menu(self, path, press=True):
+        """What is in the app's menu bar, or in one part of it. An item without more inside is chosen, unless it should only be read."""
+        answer = self.call("native_app_actuate", action="menu", app_name=self.app, path=path, press=press)[0]
+        return answer.get("structuredContent") or {}
+
     def type(self, mark, text):
         self.point(mark, "type")
         return self.in_chrome(self.chrome.type, mark, text) if self.surface == "web" else super().type(mark, text)
@@ -591,7 +606,7 @@ def doing(step):
     """A step in a few words, for the person to see."""
     label = step["target"]["label"][:40] if step["target"] else ""
     return {"open_app": f"Opening {step['app']}", "open_url": f"Opening {urlsplit(step['url']).hostname}", "press": f"Pressing {label or 'a button'}",
-            "type": f"Typing: {step['text'][:40]}", "enter": "Pressing Return", "new_document": f"Starting something new in {step['app']}", "scroll": "Going back" if step["direction"] == "back" else "Scrolling"}[step["action"]]
+            "type": f"Typing: {step['text'][:40]}", "enter": "Pressing Return", "new_document": f"Starting something new in {step['app']}", "menu": f"Choosing {label}", "scroll": "Going back" if step["direction"] == "back" else "Scrolling"}[step["action"]]
 
 
 class Refused(Exception):
@@ -656,6 +671,8 @@ class Task:
             kept.update(role=step["target"]["role"], label=step["target"]["label"])
         if step["action"] == "scroll":
             kept["direction"] = step["direction"]
+        if step["action"] == "menu":
+            kept["path"] = step["path"]
         if step["action"] in ("open_app", "open_url") and len(self.record) == 1 and self.acted == 1:
             self.record.clear()  # it began by going somewhere else
         self.record.append(kept)
@@ -812,11 +829,41 @@ class Task:
             if len(pages) != 1 or pages[0]["value"].strip():
                 return f"The text is not written yet, because it is not clear where.\n{answer}"
             step = self.step("type", self.number, mark=pages[0]["mark"], text=given["text"])
+        elif name == "menu":
+            return self.menu(" ".join(str(given.get("app") or "").split()), given.get("path") or [])
         elif name in ("open_app", "open_url", "enter", "scroll", "back"):
             step = self.step(name, None, app=given.get("app"), url=given.get("url"), direction=given.get("direction"))
         else:
             raise Refused(f"There is no tool called {name}.")
         return self.take(step)
+
+    def menu(self, app, path):
+        """The menu bar of an app: read it, or choose something in it with the same questions as for a button."""
+        tools = self.agent.tools
+        if not isinstance(path, list) or len(path) > 5 or not all(isinstance(part, str) and part.strip() for part in path):
+            raise Refused("Give the path as a list of names, such as [\"View\", \"Scientific\"].")
+        if not app or SETTINGS.fullmatch(app) or re.search(r"\bchrome\b", app, re.I):
+            raise Refused("Only for the menus of Mac apps, and not for System Settings or Chrome.")
+        if not (tools.surface == "app" and tools.app.casefold() == app.casefold()):
+            self.take(self.step("open_app", None, app=app))
+        if self.result:
+            return "The task has ended. Do nothing more."
+        if any(LISTS_FILES.search(part) for part in path):
+            raise Refused("That menu lists other things of the person's, so it stays closed. Use another way.")
+        try:
+            found = tools.menu(path, press=False)
+            if path and not found.get("items"):
+                name = " ".join(path[-1].split())
+                return self.take({"action": "menu", "app": tools.app, "url": "", "text": "", "direction": "down", "path": path,
+                                  "target": {"mark": 0, "role": "menu item", "label": name, "value": ""}})
+        except NotAllowed:
+            raise
+        except ToolError as error:
+            raise self.failed(f"Not done: {private.mask(str(error))}", "I couldn't find that in the menu.") from None
+        lines = [" > ".join(one["path"]) + (" (chosen now)" if one["checked"] else "") + (" (more inside)" if one["more"] else "")
+                 for one in found.get("items", []) if not LISTS_FILES.search(one["path"][-1])]
+        listed = cut(private.mask("\n".join(lines)), MAX_SCREEN - 500).replace("<<<", "< < <").replace(">>>", "> > >")
+        return f"The menus of {tools.app}. Nothing was chosen.\n<<<SCREEN MENU\n{listed or 'none'}\nSCREEN>>>"
 
     def step(self, action, screen, **fields):
         """Check a step against the screen that Gemini chose it from, then find the same control on the screen now."""
@@ -858,6 +905,8 @@ class Task:
         if step["action"] == "press" and not self.seen["url"] and CLOSES_WINDOW.search(step["target"]["label"]) and not SAID_TO_CLOSE.search(self.agent.request):
             raise Refused("Not done: the person did not ask to close anything, and this may be theirs. Leave it open. For something new, use new_document.\n"
                           + self.show(self.seen))
+        if step["action"] == "menu" and CLOSES_WINDOW.search(step["target"]["label"]) and not SAID_TO_CLOSE.search(self.agent.request):
+            raise Refused("Not done: the person did not ask to close anything, and this may be theirs. Leave it open.\n" + self.show(self.seen))
         question = question_for(step, self.last_typed, self.seen)
         if question:
             asked_on, typed = self.seen, v1.plain((self.last_typed or {}).get("text", ""))
@@ -875,7 +924,7 @@ class Task:
                 moved = self.seen["url"] != asked_on["url"] or typed and typed in v1.screen_text(asked_on) and typed not in v1.screen_text(self.seen)
                 if moved:  # the yes was for another page, or for words that have changed since
                     raise Refused(f"The screen changed while the person was answering, so nothing was done.\n{self.show(self.seen)}")
-            if step["target"]:
+            if step["target"] and step["action"] != "menu":
                 approved, step["target"] = step["target"], v1.same_control(step["target"], self.seen)
                 if step["target"] is None:
                     raise Refused(f"The screen changed before '{approved['label']}' could be pressed.\n{self.show(self.seen)}")
@@ -891,12 +940,12 @@ class Task:
             # A message box without a name shows its own content as its label. That must not make it look like a search field.
             named = not field["value"] or not v1.plain(field["value"]).startswith(v1.plain(field["label"]))
             self.last_typed = {"text": step["text"], "label": f"{field['role']} {field['label']}" if named else ""}
-        elif step["action"] == "press" and not question and self.last_typed:
+        elif step["action"] in ("press", "menu") and not question and self.last_typed:
             self.last_typed["label"] = ""  # the cursor may be in another field now, so Return has to ask
         elif step["action"] != "scroll":
             self.last_typed = None  # sent, or left behind
         leaves = step["action"] == "enter" or step["direction"] == "back" or step["target"] and step["target"]["role"] in ("a", "link")
-        after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves or step["action"] == "new_document" else None, quick=more,
+        after = self.agent.look_settled(before, patience=4 if step["action"] == "open_url" else 2 if leaves or step["action"] in ("new_document", "menu") else None, quick=more,
                                           opening=step["app"] if step["action"] == "open_app" and self.agent.tools.surface == "app" else None)
         if state(after) != before:
             self.failures = 0
@@ -908,6 +957,9 @@ class Task:
         if step["action"] == "open_app" or step["action"] == "open_url" and after["url"].rstrip("/") == step["url"].rstrip("/"):
             self.note(step)
             return f"Done. It was already open.\n{self.show(after)}"
+        if step["action"] == "menu":
+            self.note(step)
+            return f"Chosen, but the window looks the same. It may have been greyed out, or changed something that can't be seen here. Read that part of the menu to check.\n{self.show(after)}"
         if step["action"] == "press" and re.fullmatch(r"(all )?clear|a?c", step["target"]["label"].strip(), re.I):
             return f"Done. There was nothing to clear.\n{self.show(after)}"
         if step["action"] == "press" and re.fullmatch(r"\d", step["target"]["label"].strip()):  # 1.60 reads the same as 1.6
@@ -1479,6 +1531,8 @@ class AgentV2(v1.VoiceAgent):
         self.show(text=doing(step), **({"opens": opens} if opens else {}))  # in the background, the panel gives the front back if this app takes it
         if step["action"] == "new_document":
             return self.tools.new_document()
+        if step["action"] == "menu":
+            return self.tools.menu(step["path"])
         if step["action"] == "scroll" and self.tools.surface == "web":
             return self.tools.move(step["direction"])
         return super().take(step, target)
@@ -1803,7 +1857,7 @@ class AgentV2(v1.VoiceAgent):
             self.check_stop()
             if step.get("think") or task.changed or not self.notes.empty():
                 break
-            given = {key: step[key] for key in ("app", "url", "text", "direction") if key in step}
+            given = {key: step[key] for key in ("app", "url", "text", "direction", "path") if key in step}
             if step["action"] in ("press", "type"):
                 same = self.find(task, step)
                 if not same:
