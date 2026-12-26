@@ -58,6 +58,7 @@ def main():
         agent.answer("yes")
 
     agent = agent_v2.AgentV2(say=print, ask=ask, brain=NoBrain(), log=lambda line: None)
+    agent.work_in_front(False)
     task = agent_v2.Task(agent)
     began = time.time()
 

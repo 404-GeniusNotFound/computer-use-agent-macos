@@ -127,6 +127,19 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         }
 
         menu.addItem(NSMenuItem.separator())
+        // Where it works
+        for (title, act, on) in [("Work in the Background", #selector(menuWorkBehind), WorkMode.behind), ("Work in Front of Me", #selector(menuWorkInFront), !WorkMode.behind)] {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            item.state = on ? .on : .off
+            menu.addItem(item)
+        }
+        if WorkMode.behind {
+            let item = NSMenuItem(title: "Show What It's Doing", action: #selector(menuShowWork), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.addItem(NSMenuItem.separator())
         for (title, act) in [("How Much Is Left on My Plan", #selector(menuPlan)), ("Switch Google Account…", #selector(menuSwitchAccount))] {
             let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
             item.target = self
@@ -161,10 +174,6 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         conversationalItem.state = (currentMode == "conversational") ? .on : .off
         menu.addItem(conversationalItem)
 
-        let visibleItem = NSMenuItem(title: "Show Me the Work", action: #selector(menuToggleVisible), keyEquivalent: "")
-        visibleItem.target = self
-        visibleItem.state = UserDefaults.standard.bool(forKey: "WorkBehind") ? .off : .on
-        menu.addItem(visibleItem)
     }
 
     /// The same menu, from the button in the panel.
@@ -205,10 +214,12 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         HUDConfigManager.shared.update { $0.mode = "conversational" }
     }
 
-    /// On: apps come to the front, with the agent's cursor. Off: it works behind what the person is doing.
-    @objc private func menuToggleVisible() {
-        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "WorkBehind"), forKey: "WorkBehind")
+    @objc private func menuWorkBehind() { WorkMode.behind = true }
+    @objc private func menuWorkInFront() {
+        WorkMode.behind = false
+        WorkWindow.shared.orderOut(nil)
     }
+    @objc private func menuShowWork() { WorkWindow.shared.open() }
 
     @objc private func menuQuit() {
         NSApp.terminate(nil)

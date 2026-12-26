@@ -188,6 +188,63 @@ class TestSeeingAndShowing(unittest.TestCase):
         self.assertEqual(call.call_args_list[0].args, ("launch_app",))  # in front first, so that the cursor is over the right window
 
 
+class TestInTheBackground(unittest.TestCase):
+    """The person works on something else meanwhile. Nothing may come to the front, or take their mouse or keyboard."""
+
+    def behind(self, *screens, answer=None):
+        agent, task, asked = begin(*screens, answer=answer)
+        agent.tools.surface, agent.tools.app = "app", "Notes"
+        agent.work_in_front(False)
+        return agent, task, asked
+
+    def test_an_app_that_the_person_names_opens_behind(self):
+        tools = v2.Tools()
+        agent = v2.AgentV2(say=lambda text: None, ask=lambda text: None, tools=tools, brain=NoBrain(), log=lambda line: None, settle=0)
+        self.addCleanup(tools.close)
+        for behind in (True, False):
+            agent.work_in_front(not behind)
+            with patch.object(tools, "call") as call, patch.object(tools, "look", return_value=window("Notes: Plans")), patch.object(v2.v1, "installed_apps", return_value="Notes"):
+                agent.run("open Notes")
+            self.assertEqual(call.call_args_list[0].kwargs, {"app_name": "Notes", "activate": not behind})
+            with patch.object(tools, "call"), patch.object(v2.subprocess, "run") as run:
+                tools.wake("Notes")
+            self.assertEqual("-g" in run.call_args.args[0], behind)
+
+    def test_a_press_that_would_need_a_click_does_not_take_the_front(self):
+        tools = v2.Tools()
+        self.addCleanup(tools.close)
+        tools.surface, tools.app, tools.background = "app", "Notes", True
+        with patch.object(tools, "call") as call:
+            tools.press({"id": 3})
+        self.assertEqual((call.call_args.kwargs["stay_behind"], call.call_args.kwargs["fallback_to_pid_click"]), (True, False))
+
+    def test_it_asks_before_it_takes_the_screen(self):
+        same = window("Notes: Plans", mark(1, "New"))
+        for answer, front in (("yes", True), ("no", False)):
+            agent, task, asked = self.behind(same, answer=answer)
+            agent.tools.at = 1
+            for _ in range(2):
+                task.call("look", {})
+                task.call("press", {"screen": task.number, "marks": [1]})
+            self.assertEqual(len(asked), 1)
+            self.assertIn("bring it to the front for this step. Shall I?", asked[0])
+            self.assertEqual(agent.tools.in_front, front)
+
+    def test_chrome_is_not_raised(self):
+        chrome = v2.web.Chrome(1)
+        chrome.quiet = True
+        with patch.object(chrome, "pick_visible"), patch.object(chrome, "send") as send:
+            chrome.show()
+        send.assert_not_called()
+
+    def test_the_person_sees_the_app_and_the_window(self):
+        agent, task, _ = self.behind(window("Notes: Shopping"))
+        agent.tools.at = 1
+        task.call("look", {})
+        agent.task = task
+        self.assertEqual(agent.where(), {"app": "Notes", "window": "Shopping"})
+
+
 class TestWhatThePersonHadOpen(unittest.TestCase):
     """On the first real Mac, Gemini was shown a key in a .env file that happened to be open, and closed that window to get a new one."""
     KEY = "AIzaSy" + "FAKE0fake1Fake2FAKE3fake4Fake5FAKE"

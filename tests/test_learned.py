@@ -92,6 +92,20 @@ def test_when_stuck_it_asks_does_it_the_persons_way_and_remembers():
     assert agent.lesson is None
 
 
+def test_an_explanation_is_kept_until_it_works_and_the_same_request_is_not_one():
+    gemini = Gemini(("ask_to_teach", {"say": "How do I add something here?"}))
+    agent = agent_with(gemini, SHOP, ADDED)
+    agent.run("Add milk to my list")
+    gemini.calls = [("give_up", {"say": "It did not work."})]
+    agent.run("Press the big button at the bottom, then wait")
+    assert not learned.load()["notes"] and agent.explained
+    gemini.calls = [OPEN, ("press", {"on": "Add"}), ("finish", {"say": "Added.", "evidence": "Milk added"})]
+    agent.run("Add eggs to my list")
+    assert "They explained before: Press the big button" in gemini.sent[-1]
+    note, = learned.load()["notes"]
+    assert "Press the big button" in note["text"] and "eggs" not in note["text"] and not agent.explained
+
+
 def test_never_mind_ends_the_lesson():
     agent = agent_with(Gemini(("ask_to_teach", {"say": "How?"})))
     agent.run("Add milk to my list")
@@ -248,7 +262,7 @@ def test_showing_ends_with_done_and_becomes_a_note():
     worked, told = agent.watch("start a note", Eyes((control("Notes", "Button", "New Note"), "")))
     assert worked, told
     note, = learned.notes_for("Notes")
-    assert note["taught"] and "To start a note, the person showed these steps: 1. in Notes, press Button \"New Note\"." in note["text"] and "this is for work" in note["text"]
+    assert note["taught"] and "To start a note, the person showed these steps: 1. in Notes, press Button \"New Note\"." in note["text"] and "this is for work" not in note["text"]
     assert not shown.DONE.fullmatch("done with the first part")
 
 

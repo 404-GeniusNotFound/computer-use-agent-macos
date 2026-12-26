@@ -1,0 +1,235 @@
+import AppKit
+import ApplicationServices
+
+/// Whether the agent works behind the person's windows, or takes the screen and shows each step there.
+enum WorkMode {
+    private static let key = "WorkBehind"
+
+    static var behind: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: key)
+            BridgeIPCClient.shared.request("/api/work-mode?visible=\(newValue ? 0 : 1)", method: "POST") { _ in }  // also for a task that is running
+        }
+    }
+}
+
+/// A small window that says what the agent is doing, and in which window, while it works in the background.
+/// It never takes the keyboard. Closing it changes nothing about the work.
+final class WorkWindow: NSPanel {
+    static let shared = WorkWindow()
+    static let width: CGFloat = 300
+
+    var onStop: (() -> Void)?
+    var onOpenPanel: (() -> Void)?
+    private(set) var closedByPerson = false  // for the task that is running
+    private let heading = NSTextField(labelWithString: "")
+    private let window_ = NSTextField(labelWithString: "")
+    private let step = NSTextField(wrappingLabelWithString: "")
+    private let earlier = NSTextField(wrappingLabelWithString: "")
+    private let spinner = NSProgressIndicator()
+    private var showButton: NSButton!
+    private var stopButton: NSButton!
+    private var steps: [String] = []
+    private var running = false
+    private var hideTimer: Timer?
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    private init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 110), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isMovableByWindowBackground = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+
+        let back = NSVisualEffectView()
+        back.material = .popover
+        back.state = .active
+        back.wantsLayer = true
+        back.layer?.cornerRadius = 14
+        back.layer?.masksToBounds = true
+        contentView = back
+
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        window_.font = .systemFont(ofSize: 11)
+        window_.textColor = .secondaryLabelColor
+        step.font = .systemFont(ofSize: 12)
+        earlier.font = .systemFont(ofSize: 11)
+        earlier.textColor = .tertiaryLabelColor
+        for one in [heading, window_] {
+            one.lineBreakMode = .byTruncatingMiddle
+            one.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        for one in [step, earlier] {
+            one.maximumNumberOfLines = 3
+            one.preferredMaxLayoutWidth = Self.width - 28
+        }
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+
+        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close this window")!, target: self, action: #selector(closeIt))
+        close.isBordered = false
+        close.contentTintColor = .secondaryLabelColor
+        close.toolTip = "Close. The work goes on"
+        let top = NSStackView(views: [spinner, heading, NSView(), close])
+        top.spacing = 6
+
+        showButton = button("Show Window", #selector(showIt))
+        showButton.toolTip = "Bring the window it is working in to the front"
+        stopButton = button("Stop", #selector(stopIt))
+        let bottom = NSStackView(views: [showButton, button("Open Panel", #selector(openPanel)), NSView(), stopButton])
+        bottom.spacing = 6
+
+        let rows = NSStackView(views: [top, window_, step, earlier, bottom])
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = 5
+        rows.setCustomSpacing(9, after: earlier)
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        back.addSubview(rows)
+        NSLayoutConstraint.activate([
+            rows.topAnchor.constraint(equalTo: back.topAnchor, constant: 11), rows.bottomAnchor.constraint(equalTo: back.bottomAnchor, constant: -11),
+            rows.leadingAnchor.constraint(equalTo: back.leadingAnchor, constant: 14), rows.trailingAnchor.constraint(equalTo: back.trailingAnchor, constant: -14),
+            rows.widthAnchor.constraint(equalToConstant: Self.width - 28),
+            top.widthAnchor.constraint(equalTo: rows.widthAnchor), bottom.widthAnchor.constraint(equalTo: rows.widthAnchor)
+        ])
+    }
+
+    private func button(_ title: String, _ act: Selector) -> NSButton {
+        let button = NSButton(title: title, target: self, action: act)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = .systemFont(ofSize: 11)
+        return button
+    }
+
+    // MARK: - What it is told
+
+    func work(_ text: String, app: String, window: String) {
+        if !running {
+            running = true
+            closedByPerson = false
+            steps = []
+        }
+        hideTimer?.invalidate()
+        if steps.last != text { steps.append(text) }
+        heading.stringValue = app.isEmpty ? "Working in the background" : "Working in \(app)"
+        window_.stringValue = window
+        step.stringValue = text
+        earlier.stringValue = steps.dropLast().suffix(2).joined(separator: "\n")
+        spinner.startAnimation(nil)
+        showButton.isHidden = app.isEmpty
+        stopButton.isHidden = false
+        refresh()
+        if WorkMode.behind && !closedByPerson { appear() }
+    }
+
+    /// What came of it. It is shown for a while, also when the window was closed during the work.
+    func end(_ text: String?) {
+        guard running || text != nil else { return }
+        running = false
+        spinner.stopAnimation(nil)
+        stopButton.isHidden = true
+        if let text = text, !text.isEmpty {
+            heading.stringValue = "Mac Agent"
+            window_.stringValue = ""
+            step.stringValue = text
+            earlier.stringValue = ""
+            refresh()
+            if WorkMode.behind { appear() }
+        }
+        hideTimer?.invalidate()
+        hideTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in self?.orderOut(nil) }
+    }
+
+    /// From the menu, after it was closed.
+    func open() {
+        closedByPerson = false
+        if !running {
+            heading.stringValue = "Mac Agent"
+            step.stringValue = "Nothing to do right now."
+            window_.stringValue = ""
+            earlier.stringValue = ""
+            showButton.isHidden = true
+            stopButton.isHidden = true
+        }
+        refresh()
+        appear()
+    }
+
+    private func refresh() {
+        window_.isHidden = window_.stringValue.isEmpty
+        earlier.isHidden = earlier.stringValue.isEmpty
+        guard let content = contentView else { return }
+        content.layoutSubtreeIfNeeded()
+        let height = content.fittingSize.height
+        setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: Self.width, height: height), display: true)
+    }
+
+    private func appear() {
+        guard !isVisible else { return }
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) || frame.origin == .zero, let screen = NSScreen.main?.visibleFrame {
+            setFrameOrigin(NSPoint(x: screen.maxX - frame.width - 16, y: screen.maxY - frame.height - 16))
+        }
+        orderFrontRegardless()
+    }
+
+    // MARK: - Buttons
+
+    @objc private func closeIt() {
+        closedByPerson = true
+        orderOut(nil)
+    }
+
+    @objc private func stopIt() { onStop?() }
+    @objc private func openPanel() { onOpenPanel?() }
+
+    @objc private func showIt() {
+        FrontKeeper.shared.allow(for: 3)
+        BridgeIPCClient.shared.request("/api/show-work", method: "POST") { _ in }
+    }
+}
+
+/// Some apps come to the front by themselves when they open or get a new window. While the agent works in the background, the app
+/// that the person was in then gets the front back. When the person switched, by a click or with the Command key, nothing is done.
+final class FrontKeeper {
+    static let shared = FrontKeeper()
+    private var front: NSRunningApplication?
+    private var allowedUntil = Date.distantPast
+    private var watching = false
+    var isNeeded: () -> Bool = { false }
+
+    func start() {
+        guard !watching else { return }
+        watching = true
+        front = NSWorkspace.shared.frontmostApplication
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.changed(to: app)
+        }
+    }
+
+    func allow(for seconds: Double) { allowedUntil = Date().addingTimeInterval(seconds) }
+
+    /// Whether a change of the front app was the person's own doing.
+    static func isPersons(sinceClick: Double, sinceModifier: Double) -> Bool { sinceClick < 0.8 || sinceModifier < 1 }
+
+    private func changed(to app: NSRunningApplication) {
+        let clicks = [CGEventType.leftMouseDown, .leftMouseUp, .rightMouseDown].map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }
+        let modifier = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged)
+        guard isNeeded(), Date() > allowedUntil, !Self.isPersons(sinceClick: clicks.min() ?? 0, sinceModifier: modifier),
+              let before = front, !before.isTerminated, before != app else {
+            front = app
+            return
+        }
+        before.activate()
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(before.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
+}

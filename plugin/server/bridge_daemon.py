@@ -1135,6 +1135,18 @@ class ChromeBridgeDaemon:
                 self._send_http_response(sock, 200, "OK", {"ok": True})
                 return
 
+            # Behind the person's windows or in front of them, also for a task that is running
+            if method == "POST" and path.partition("?")[0] == "/api/work-mode":
+                if hasattr(self.voice_agent, "work_in_front"):
+                    self.voice_agent.work_in_front("visible=1" in path)
+                self._send_http_response(sock, 200, "OK", {"ok": True})
+                return
+            if method == "POST" and path == "/api/show-work":
+                if hasattr(self.voice_agent, "bring_to_front"):
+                    self.voice_agent.bring_to_front()
+                self._send_http_response(sock, 200, "OK", {"ok": True})
+                return
+
             # GET /hud/status
             if method == "GET" and path == "/hud/status":
                 res = self.get_hud_status()
@@ -1906,8 +1918,8 @@ class ChromeBridgeDaemon:
                 agent.tools.pointer = lambda **where: voice_agent.panel("/cursor", **where)
             if agent.brain.available():
                 threading.Thread(target=getattr(agent, "warm", agent.brain.start), daemon=True).start()  # warm Gemini up for the first task
-        if "visible" in payload and hasattr(self.voice_agent.tools, "visible") and not self.voice_agent.busy():
-            self.voice_agent.tools.visible = bool(payload["visible"])
+        if "visible" in payload and hasattr(self.voice_agent, "work_in_front") and not self.voice_agent.busy():
+            self.voice_agent.work_in_front(bool(payload["visible"]))
         if needs_gemini and not self.voice_agent.brain.available():
             return None
         return self.voice_agent

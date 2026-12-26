@@ -192,6 +192,7 @@ OPEN_DIALOG = "[...document.querySelectorAll('[role=dialog],[role=alertdialog]')
 class Chrome:
     def __init__(self, port):
         self.port, self.link = port, None
+        self.quiet = False  # True: Chrome is never brought to the front, because the person is working in another window
         self.numbers, self.news = itertools.count(1), threading.Condition()
         self.sending = threading.Lock()
         self.answers, self.pages, self.current = {}, {}, None
@@ -322,7 +323,8 @@ class Chrome:
     def show(self):
         """Bring the page it was working on back to the front."""
         self.pick_visible()
-        self.send("Page.bringToFront", self.page.session)
+        if not self.quiet:
+            self.raise_page()
 
     @property
     def page(self):
@@ -429,7 +431,8 @@ class Chrome:
             self.send("Page.handleJavaScriptDialog", mark["page"], accept=mark["accept"])
             return
         if mark.get("tab"):
-            self.send("Page.bringToFront", mark["page"])
+            if not self.quiet:
+                self.send("Page.bringToFront", mark["page"])
             self.current = mark["page"]
             return
         page, x, y = self.aim(mark)
@@ -472,7 +475,7 @@ class Chrome:
 
     def open(self, url):
         if self.current not in self.pages:  # Chrome on a Mac goes on running after its last window was closed
-            self.send("Target.createTarget", url=url)
+            self.send("Target.createTarget", url=url, background=self.quiet)
             with self.news:
                 self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE)
             return
@@ -558,7 +561,7 @@ class OwnTab(Chrome):
             except ChromeError:
                 self.current = None  # the person closed it
             if not self.current:
-                self.target = self.send("Target.createTarget", url="about:blank")["targetId"]
+                self.target = self.send("Target.createTarget", url="about:blank", background=self.quiet)["targetId"]
                 self.current = self.send("Target.attachToTarget", targetId=self.target, flatten=True)["sessionId"]
             with self.news:
                 self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE)

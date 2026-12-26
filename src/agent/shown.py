@@ -9,6 +9,7 @@ import re
 import sys
 import time
 
+import learned
 import private
 
 MAX_STEPS, MAX_TEXT = 15, 60
@@ -36,12 +37,13 @@ class Mac:
                 (system, "AXUIElementCopyAttributeValue", ctypes.c_int32, [pointer, pointer, ctypes.POINTER(pointer)]),
                 (system, "AXUIElementGetPid", ctypes.c_int32, [pointer, ctypes.POINTER(ctypes.c_int32)]),
                 (core, "CFRelease", None, [pointer]), (core, "CFGetTypeID", ctypes.c_ulong, [pointer]), (core, "CFStringGetTypeID", ctypes.c_ulong, []),
-                (core, "CFEqual", ctypes.c_bool, [pointer, pointer]),
+                (core, "CFEqual", ctypes.c_bool, [pointer, pointer]), (core, "CFURLGetTypeID", ctypes.c_ulong, []),
+                (core, "CFURLGetString", pointer, [pointer]), (core, "CFRetain", pointer, [pointer]),
                 (core, "CFStringCreateWithCString", pointer, [pointer, ctypes.c_char_p, ctypes.c_uint32]),
                 (core, "CFStringGetLength", ctypes.c_long, [pointer]), (core, "CFStringGetCString", ctypes.c_bool, [pointer, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32])):
             function = getattr(library, name)
             function.restype, function.argtypes = back, given
-        self.names, self.everything = {}, system.AXUIElementCreateSystemWide()
+        self.names, self.everything, self.clicked = {}, system.AXUIElementCreateSystemWide(), None
         system.AXUIElementSetMessagingTimeout(self.everything, 0.5)
 
     def copy(self, element, name):
@@ -55,6 +57,10 @@ class Mac:
         if not value:
             return ""
         try:
+            if self.core.CFGetTypeID(value) == self.core.CFURLGetTypeID():
+                address = self.core.CFRetain(self.core.CFURLGetString(value))
+                self.core.CFRelease(value)
+                value = address
             if self.core.CFGetTypeID(value) != self.core.CFStringGetTypeID():
                 return ""
             room = ctypes.create_string_buffer(min(self.core.CFStringGetLength(value), 5000) * 4 + 1)
@@ -82,11 +88,27 @@ class Mac:
         self.core.CFRelease(app)
         return found
 
+    def site(self, element):
+        """The site that a control is on, as learned.py names it, or "". Nothing else of the address is kept."""
+        self.core.CFRetain(element)
+        for _ in range(60):
+            address = self.text(element, "AXURL") if self.text(element, "AXRole") == "AXWebArea" else ""
+            above = None if address else self.copy(element, "AXParent")
+            self.core.CFRelease(element)
+            if not above:
+                return learned.place_of(address, "")
+            element = above
+        self.core.CFRelease(element)
+        return ""
+
     def under(self, x, y):
         found = ctypes.c_void_p()
         if self.system.AXUIElementCopyElementAtPosition(self.everything, x, y, ctypes.byref(found)) or not found.value:
             return None
         try:
+            process = ctypes.c_int32()
+            if not self.system.AXUIElementGetPid(found.value, ctypes.byref(process)):
+                self.clicked = process.value
             here = self.about(found.value)
             if not here["label"]:
                 above = self.copy(found.value, "AXParent")
@@ -95,20 +117,25 @@ class Mac:
                     self.core.CFRelease(above)
                     if there["label"] and there["role"] not in ("Window", "Group", "Application", "WebArea"):
                         here = there
-            return here
+            return {**here, "place": self.site(found.value)}
         finally:
             self.core.CFRelease(found.value)
 
     def field(self):
         """The field that has the cursor: (the control, what it says), or None. The control is to be given back with let_go()."""
         element = self.copy(self.everything, "AXFocusedUIElement")
+        if not element and self.clicked:  # macOS often has no answer for the whole system (-25204), but the app that was clicked last has one
+            app = self.system.AXUIElementCreateApplication(self.clicked)
+            self.system.AXUIElementSetMessagingTimeout(app, 0.5)
+            element = self.copy(app, "AXFocusedUIElement")
+            self.core.CFRelease(app)
         if not element:
             return None
         here = self.about(element)
         if here["role"].lower() not in WRITES or here["secret"]:
             self.core.CFRelease(element)
             return None
-        return {**here, "element": element, "value": self.text(element, "AXValue")}
+        return {**here, "element": element, "value": self.text(element, "AXValue"), "place": self.site(element)}
 
     def value(self, field):
         return self.text(field["element"], "AXValue")
@@ -132,12 +159,12 @@ class Watch:
         self.eyes, self.blocked = eyes, blocked  # blocked(app) is True for an app that nobody may look into
         self.steps, self.places, self.writing, self.was_down, self.looked = [], [], None, False, 0.0
 
-    def add(self, app, step):
-        if app not in self.places:
-            self.places.append(app)
+    def add(self, app, step, place=""):
+        if (place or app) not in self.places:
+            self.places.append(place or app)  # a note about a site comes back at that site, not in every page of the browser
         if not self.steps or self.steps[-1][0] != app:
             step = f"in {app}, {step}"
-        if len(self.steps) < MAX_STEPS and not (self.steps and self.steps[-1][1].endswith(step)):  # a double click is one step
+        if len(self.steps) < MAX_STEPS and (step.startswith("press Button ") or not (self.steps and self.steps[-1][1].endswith(step))):  # a double click is one step, but 4 and 4 is 44
             self.steps.append((app, step))
 
     def left(self):
@@ -146,7 +173,7 @@ class Watch:
         if field:
             now = self.eyes.value(field) or field["latest"]
             if now.strip() and now != field["value"]:
-                self.add(field["app"], f'write in {short(field["label"]) or "the text"}, for example "{short(now[len(field["value"]):] if now.startswith(field["value"]) else now)}"')
+                self.add(field["app"], f'write in {short(field["label"]) or "the text"}, for example "{short(now[len(field["value"]):] if now.startswith(field["value"]) else now)}"', field.get("place"))
             self.eyes.let_go(field)
 
     def look(self):
@@ -158,7 +185,7 @@ class Watch:
             if here and here["app"] and here["app"] != "Mac Agent" and not self.blocked(here["app"]) and not here["secret"]:
                 name = short(here["label"])
                 if here["role"].lower() not in WRITES and name:
-                    self.add(here["app"], f'press {here["role"]} "{name}"')
+                    self.add(here["app"], f'press {here["role"]} "{name}"', here.get("place"))
         self.was_down = down
         if not down and time.time() - self.looked > 0.3:
             self.looked = time.time()

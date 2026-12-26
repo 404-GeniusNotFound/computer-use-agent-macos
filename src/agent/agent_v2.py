@@ -366,6 +366,7 @@ class Tools(v1.Tools):
         self.waiting = lambda text: None  # called when the person has to click something
         self.in_front = False  # only an app that the person named comes to the front. The rest is done behind what they are doing
         self.visible = False  # True: everything is done in front, with a cursor that shows where
+        self.background = False  # True: nothing comes to the front, unless the person says yes to it
         self.pointer = None  # called with x, y, seconds and what it does there
         self.places, self.pointed = {}, 0.0
 
@@ -402,8 +403,9 @@ class Tools(v1.Tools):
             Path(v1.CHROME_PROFILE).mkdir(parents=True, exist_ok=True)
             failed = None
             try:
-                self.call("launch_browser", action="launch", url="about:blank", port=v1.CHROME_PORT, user_data_dir=v1.CHROME_PROFILE,
-                          headless=os.environ.get("MAC_AGENT_HEADLESS") == "1")
+                if not (self.background and sys.platform == "darwin" and os.environ.get("MAC_AGENT_HEADLESS") != "1" and self.start_chrome_behind()):
+                    self.call("launch_browser", action="launch", url="about:blank", port=v1.CHROME_PORT, user_data_dir=v1.CHROME_PROFILE,
+                              headless=os.environ.get("MAC_AGENT_HEADLESS") == "1")
             except ToolError as error:
                 failed = error
             deadline = time.time() + 20  # the very first start of Chrome can take longer than the launcher waits
@@ -415,6 +417,14 @@ class Tools(v1.Tools):
         self.in_chrome(self.chrome.open, url)
         if self.visible:
             self.in_chrome(self.chrome.show)
+
+    @staticmethod
+    def start_chrome_behind():
+        """The agent's own Chrome, opened behind the other windows. It has to go on drawing there, or pages would stand still."""
+        chrome = ["open", "-g", "-n", "-a", "Google Chrome", "--args", f"--remote-debugging-port={v1.CHROME_PORT}", f"--user-data-dir={v1.CHROME_PROFILE}",
+                  "--no-first-run", "--no-default-browser-check", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+                  "--disable-background-timer-throttling", "about:blank"]
+        return subprocess.run(chrome, capture_output=True, timeout=10, check=False).returncode == 0
 
     def point(self, mark, doing="press"):
         """Move the cursor that the person sees to a control. Their own mouse stays where it is. A cursor that can't be shown stops nothing."""
@@ -472,15 +482,16 @@ class Tools(v1.Tools):
         self.surface, self.app = "app", app
 
     def wake(self, app):
-        """Bring an app to the front, and give it a window if it has none, as a click in the Dock does."""
-        subprocess.run(["open", "-a", app], capture_output=True, timeout=10, check=False)
-        self.call("launch_app", app_name=app, activate=True)
+        """Give an app a window if it has none, as a click in the Dock does. That also brings it to the front, except in the background."""
+        subprocess.run(["open", *(["-g"] if self.background else []), "-a", app], capture_output=True, timeout=10, check=False)
+        self.call("launch_app", app_name=app, activate=not self.background)
 
     def press(self, mark):
         self.point(mark)
         if self.surface == "web":
             return self.in_chrome(self.chrome.press, mark)
-        self.call("native_app_actuate", action="press", app_name=self.app, mark_id=mark["id"], stay_behind=not self.in_front)
+        self.call("native_app_actuate", action="press", app_name=self.app, mark_id=mark["id"], stay_behind=not self.in_front,
+                  **({"fallback_to_pid_click": False} if self.background and not self.in_front else {}))  # a click would need the window in front
 
     def new_document(self):
         """The app's own Command+N, chosen from its menu, so that it works behind other windows and in every language."""
@@ -619,6 +630,7 @@ class Task:
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
         self.trail, self.trouble = [], 0  # every call with what came of it, and how many went wrong
         self.places, self.used, self.read = [], set(), []  # where it was, which of its notes it was given, and what it saw
+        self.asked_for_front = False
         self.declined = False  # the person said no or nothing, so the end says nothing about how well it worked
         self.stuck = False  # it needs the person to show it how
         self.not_right = {}  # boxes on slides that could not be written as asked, and why
@@ -901,7 +913,12 @@ class Task:
             self.note(step)
             return f"Pressed, but the screen reads the same, as it does for a zero after the point. Check the number at the end.\n{self.show(after)}"
         shown = self.show(after)
-        self.agent.tools.in_front = True  # some apps only react when they are in front, so the next try is made there
+        if self.agent.tools_in_background() and self.failures and not self.asked_for_front and self.agent.tools.surface == "app":
+            self.asked_for_front = True  # once, and only after a second try
+            if understood(self.agent.ask_person(f"{self.agent.tools.app} doesn't react behind your windows. I'm about to bring it to the front for this step. Shall I?")) == "yes":
+                self.agent.tools.in_front = True
+        elif not self.agent.tools_in_background():
+            self.agent.tools.in_front = True  # some apps only react when they are in front, so the next try is made there
         raise self.failed(f"Nothing changed on the screen. Try another way.\n{shown}", "I tried three times and nothing changed.")
 
     def write_slides(self, given):
@@ -1331,7 +1348,7 @@ class AgentV2(v1.VoiceAgent):
 
     def __init__(self, say, ask, tools=None, brain=None, log=print, settle=0.15, show=lambda **what: None):
         """show(text=...) shows what the agent is doing, and show(done=seconds) takes it away again. For the rest, see version 1."""
-        self.show = show
+        self.show = lambda **what: show(**what, **(self.where() if "text" in what else {}))
         self.task = None
         self.request = ""  # what the person asked for, with all they added since
         self.asking_seconds = 0.0  # spent waiting for the person to answer
@@ -1343,12 +1360,43 @@ class AgentV2(v1.VoiceAgent):
         self.tasks, self.last_end, self.turn_open = 0, 0.0, False  # the conversation so far
         self.latest = None  # the last task that it says has worked, with the notes it had for it
         self.lesson = None  # what it asked the person to teach it: (when, the request, the place)
+        self.explained = []  # what they said to that, until it works
         self.to_think_over, self.thinking, self.talking = [], None, threading.RLock()  # hard tasks that it still has to learn from
         self.on_slides = []  # what it wrote in presentations, which it may change without asking
         self.earlier = []  # the last requests and what came of them, for when Gemini has to start again
         self.notice, self.checked_plan = (lambda text: None), 0.0  # notice(text) tells the person something about their plan
         super().__init__(say, ask, tools=tools or Tools(), brain=brain or Antigravity(self.tool_call), log=log, settle=settle)
         self.tools.waiting = lambda text: self.show(text=text)
+
+    # In front of the person, or behind their windows
+
+    def work_in_front(self, visible):
+        self.tools.visible, self.tools.background, self.tools.in_front = visible, not visible, visible
+        for chrome in (getattr(self.tools, name, None) for name in ("my_chrome", "own_tab")):
+            if chrome:
+                chrome.quiet = not visible
+
+    def tools_in_background(self):
+        return getattr(self.tools, "background", False)
+
+    def where(self):
+        """The app and the window it is working in, for the person to see."""
+        task, tools = self.task, self.tools
+        if not task or not task.seen or not getattr(tools, "surface", None):
+            return {}
+        app = "Chrome" if tools.surface == "web" else getattr(tools, "app", "")
+        title = task.seen["title"].removeprefix(f"{app}: ").strip()
+        return {"app": app, "window": title[:80]} if app else {}
+
+    def bring_to_front(self):
+        """The person wants to see the window it is working in."""
+        try:
+            if self.tools.surface == "web":
+                self.tools.chrome.raise_page()
+            elif self.tools.surface == "app":
+                subprocess.run(["open", "-a", self.tools.app], capture_output=True, timeout=10, check=False)
+        except (web.ChromeError, OSError, subprocess.SubprocessError) as error:
+            self.log(f"[agent] could not show the window: {error}")
 
     def tool_call(self, name, arguments):
         task = self.task
@@ -1559,17 +1607,26 @@ class AgentV2(v1.VoiceAgent):
 
     def is_answer(self, request, task):
         """Whether this explained what it had asked to be taught, and was not a question or something else to do in another place."""
-        place = self.lesson[2]
+        _, asked, place = self.lesson
+        asked, said = set(learned.words(asked)), set(learned.words(request))
+        if len(asked & said) >= 0.6 * min(len(asked), len(said)):
+            return False  # the same request once more, with other numbers perhaps
         return not learned.FIGURE_OUT.search(request) and not READS.search(request) and (not place or place in task.places)
 
     def after(self, request, task):
         """What there is to learn from a task that has just ended."""
         worked, person = task.result[0], self.request.partition("\n")[2]
-        if self.lesson and worked and self.is_answer(request, task):  # it asked, they explained, and it worked. Their own words are kept, whatever Gemini makes of them
-            _, asked, place = self.lesson
-            learned.add(place or (task.places[-1] if task.places else ""), private.mask(f"To \"{asked[:120]}\", the person said: {request[:400]}"), taught=True)
+        if self.lesson and self.is_answer(request, task):
+            self.explained.append(request[:400])
             person = f"{request}\n{person}"
-        self.lesson = (time.time(), self.lesson[1] if self.lesson else request, task.places[-1] if task.places else "") if task.stuck else None
+        if self.lesson and worked and self.explained and (not self.lesson[2] or self.lesson[2] in task.places):
+            # It asked, they explained, and now it has worked. Their own words are kept, whatever Gemini makes of them.
+            _, asked, place = self.lesson
+            learned.add(place or (task.places[-1] if task.places else ""), private.mask(f"To \"{asked[:120]}\", the person said: {' '.join(self.explained[-2:])}"), taught=True)
+        if task.stuck or self.lesson and self.explained and not worked:  # what they explained is still needed when the first try with it fails
+            self.lesson = (time.time(), self.lesson[1] if self.lesson else request, (self.lesson[2] if self.lesson else "") or (task.places[-1] if task.places else ""))
+        else:
+            self.lesson, self.explained = None, []
         if task.acted and task.used and not task.declined:
             learned.came_of(task.used, worked and task.trouble < 3)
         if task.places and (task.trouble or person.strip() or task.calls >= 6 and task.acted):
@@ -1609,29 +1666,26 @@ class AgentV2(v1.VoiceAgent):
         return None
 
     def watch(self, about, eyes=None):
-        """The person shows how something is done. What they say meanwhile belongs to it."""
+        """The person shows how something is done."""
         if not eyes and not shown.available():
             return False, "I can only watch on a Mac."
         if not eyes and may_control() is False:
             return False, f"macOS doesn't let me see your apps yet. Allow Mac Agent in {permission_page()}, then say it again."
         seen = shown.Watch(eyes or shown.Mac(), lambda app: bool(v1.BLOCKED_APPS.search(app) or MORE_BLOCKED_APPS.search(app)))
-        said, until = [], time.time() + WATCH_SECONDS
+        until = time.time() + WATCH_SECONDS
         self.show(text="Learning. Show me now, and say done when you're finished")
         while time.time() < until:
             self.check_stop()
             seen.look()
             if not self.notes.empty():
-                text = self.notes.get()
-                if shown.DONE.fullmatch(text.strip()):
+                if shown.DONE.fullmatch(self.notes.get().strip()):  # anything else may just be talk in the room
                     break
-                said.append(" ".join(text.split()))
             time.sleep(0.02)
         seen.left()
         if not seen.steps:
             return False, "I didn't see any step that I could learn. Buttons and text fields in most apps work, drawings don't."
         about = about.strip() or "do this"
-        remarks = f" They also said: {'; '.join(said)[:200]}." if said else ""
-        learned.add(seen.places[0], private.mask(f"To {about[:120]}, the person showed these steps: {seen.in_words()}.{remarks} The texts were examples."), taught=True)
+        learned.add(seen.places[0], private.mask(f"To {about[:120]}, the person showed these steps: {seen.in_words()}. The texts were examples."), taught=True)
         return True, f"I learned it for {seen.places[0]}: {seen.in_words()}. If that's wrong, say \"forget what I taught you about {seen.places[0]}\" and show me again."
 
     @staticmethod
@@ -1795,7 +1849,8 @@ class AgentV2(v1.VoiceAgent):
                     + (f" It is about what you were stuck with: {self.lesson[1]}" if self.lesson else "") + "\n")
         if not self.lesson:
             return ""
-        return (f"You had asked them to teach you, because you were stuck with: {self.lesson[1]}\nIf this explains it, do that task now, their way. "
+        before = f"They explained before: {' '.join(self.explained[-2:])}\n" if self.explained else ""
+        return (f"You had asked them to teach you, because you were stuck with: {self.lesson[1]}\n{before}If this explains it, do that task now, their way. "
                 "If it is about something else, do only what they say now.\n")
 
     @staticmethod
@@ -1862,7 +1917,7 @@ class AgentV2(v1.VoiceAgent):
         started, asked, asked_gemini = time.time(), self.asking_seconds, False
         reminders, recovered, deadline, alive = 0, False, time.time() + TASK_SECONDS, time.time()
         try:
-            self.tools.in_front = True
+            self.tools.in_front = not self.tools_in_background()
             try:
                 if done := self.about_saved(request) or self.about_learned(request) or self.instant(request, task):
                     self.lesson = None

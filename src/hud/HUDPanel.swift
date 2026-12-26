@@ -670,7 +670,7 @@ class BridgeIPCClient {
             "isFinal": isFinal,
             "speech_engine": HUDConfigManager.shared.config.speechEngine,
             "source": "antigravity-hud",
-            "visible": !UserDefaults.standard.bool(forKey: "WorkBehind"),
+            "visible": !WorkMode.behind,
             "timestamp": Date().timeIntervalSince1970
         ]
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
@@ -1693,7 +1693,7 @@ class HUDPanel: NSPanel {
             self.orderOut(nil)
             self.alphaValue = 1.0
             self.transitionTo(state: .idle, animated: false)
-            GlobalHotkeyManager.shared.holdEscape(isWorking)
+            GlobalHotkeyManager.shared.holdEscape(isWorking && !WorkMode.behind)
             completion?()
         }
     }
@@ -1714,7 +1714,7 @@ class HUDPanel: NSPanel {
         isWorking = true
         workTimer?.invalidate()  // if the agent disappears, the panel must not stay for ever
         workTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: false) { [weak self] _ in self?.endWork(after: 0) }
-        GlobalHotkeyManager.shared.holdEscape(true)
+        GlobalHotkeyManager.shared.holdEscape(!WorkMode.behind)  // in the background, Escape belongs to the app that the person is in
         if case .listening = currentState { return }
         if !isVisible { summon(animated: true) }
         transitionTo(state: .actuating(action: text))
@@ -1874,7 +1874,13 @@ class HUDLocalServer {
         } else if method == "POST" && path == "/work" {
             let text = bodyData["text"] as? String, seconds = bodyData["done"] as? Double
             DispatchQueue.main.async { [weak self] in
-                if let seconds = seconds { self?.panel?.endWork(after: seconds) } else { self?.panel?.showWork(text ?? "Working") }
+                if let seconds = seconds {
+                    self?.panel?.endWork(after: seconds)
+                    WorkWindow.shared.end(nil)
+                } else {
+                    self?.panel?.showWork(text ?? "Working")
+                    WorkWindow.shared.work(text ?? "Working", app: bodyData["app"] as? String ?? "", window: bodyData["window"] as? String ?? "")
+                }
             }
             return httpResponse(code: 200, body: "{\"status\":\"ok\"}")
         } else if method == "POST" && path == "/notice" {
@@ -1979,12 +1985,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self.commandPanel.show(state: self.panel.currentState, working: self.panel.isWorking)
         }
         setupCommandPanel()
+        WorkWindow.shared.onStop = { GlobalHotkeyManager.shared.onEscapePressed?() }
+        WorkWindow.shared.onOpenPanel = { [weak self] in self?.commandPanel.open() }
+        FrontKeeper.shared.isNeeded = { [weak self] in WorkMode.behind && self?.panel.isWorking == true }
+        FrontKeeper.shared.start()
 
         server = HUDLocalServer(panel: panel)
         server.onAsk = { [weak self] question in self?.askAndListen(question) }
         server.onSpeak = { [weak self] text in
             guard let self = self else { return }
             self.commandPanel.show(answer: text)
+            if WorkMode.behind && !self.commandPanel.isVisible { WorkWindow.shared.end(text) }
             guard !self.lastWasTyped, self.commandPanel.isVisible else { return }  // a closed panel stays quiet
             if case .listening(let heard) = self.panel.currentState {
                 guard heard.isEmpty else { return }  // the person is talking: show it and stay quiet
@@ -2039,7 +2050,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Off the screen, and quiet: it stops its task, its voice and the microphone, so that nothing comes back by itself.
+    /// While it works in the background, closing only puts the panel away.
     private func closePanel() {
+        if WorkMode.behind && panel.isWorking {
+            LocalTTSManager.shared.stop()
+            commandPanel.giveBackKeyboard()
+            return commandPanel.orderOut(nil)
+        }
         var listening = false
         if case .listening = panel.currentState { listening = true }
         if panel.isWorking || listening || !commandPanel.stopButton.isHidden { GlobalHotkeyManager.shared.onEscapePressed?() }
@@ -2260,6 +2277,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Speak a question from the agent, then open the microphone once for the answer.
     private func askAndListen(_ question: String) {
         commandPanel.show(question: question)
+        if !commandPanel.isVisible { commandPanel.orderFrontRegardless() }  // it can't go on without an answer
         guard !lastWasTyped else { return panel.showWork(question) }
         let ask = { [weak self] in
             guard let self = self else { return }
@@ -2867,6 +2885,24 @@ func runSelfTests() -> Int32 {
         bar.updateContextMenu()
         let titles = bar.contextMenu?.items.map { $0.title } ?? []
         assert(Array(titles.prefix(2)) == [open ? "Close Panel" : "Open Panel", "Quit Mac Agent"], "FAIL: closing must come first in the menu")
+        let wasBehind = UserDefaults.standard.bool(forKey: "WorkBehind")
+        for behind in [true, false] {
+            UserDefaults.standard.set(behind, forKey: "WorkBehind")
+            bar.updateContextMenu()
+            let marked = bar.contextMenu?.items.filter { $0.title.hasPrefix("Work in") && $0.state == .on }.map { $0.title } ?? []
+            assert(marked == [behind ? "Work in the Background" : "Work in Front of Me"], "FAIL: the menu must show where it works")
+        }
+        UserDefaults.standard.set(true, forKey: "WorkBehind")
+        let work = WorkWindow.shared
+        work.work("Pressing New Note", app: "Notes", window: "Shopping")
+        assert(work.isVisible && !work.canBecomeKey, "FAIL: the small window must show, and not take the keyboard")
+        work.orderOut(nil)
+        work.end("Done.")
+        assert(work.isVisible, "FAIL: the result must show when the work was in the background")
+        work.orderOut(nil)
+        UserDefaults.standard.set(wasBehind, forKey: "WorkBehind")
+        assert(FrontKeeper.isPersons(sinceClick: 0.2, sinceModifier: 60) && FrontKeeper.isPersons(sinceClick: 60, sinceModifier: 0.3) && !FrontKeeper.isPersons(sinceClick: 60, sinceModifier: 60),
+               "FAIL: only a click or a shortcut is the person's own switch")
     }
     if let item = bar.statusItem { NSStatusBar.system.removeStatusItem(item) }
     print("✓ Test 15: Command panel PASSED")
