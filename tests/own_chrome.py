@@ -138,6 +138,13 @@ def main():
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as reply:
             tabs = [tab["title"] for tab in json.load(reply) if tab["type"] == "page"]
         assert sorted(tabs) == ["Private", "Second"], tabs
+        for round_ in range(3):  # a page that never answers is left alone, and a new tab can be read at once
+            old = tools.own_tab.current
+            tools.own_tab.stuck.add(old)
+            tools.open_url(page(f"Fresh {round_}"))
+            tools.own_tab.send("Page.getFrameTree", tools.own_tab.current)
+            time.sleep(0.5)
+            assert tools.own_tab.current != old and f"Fresh {round_}" in tools.look()["text"]
         behind_another_tab(tools, "http://127.0.0.1:%d" % site().server_port)
         account = {"role": "a", "label": "Google Account: Asha Rao (asha.rao@example.com)", "value": ""}
         tools.own_tab.look = lambda: {"url": "https://mail.example/", "marks": [account], "text": "Hello Asha Rao, sent to asha.rao@example.com", "title": "Inbox"}

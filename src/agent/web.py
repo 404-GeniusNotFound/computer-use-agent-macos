@@ -444,6 +444,7 @@ class Chrome:
         self.numbers, self.news = itertools.count(1), threading.Condition()
         self.sending = threading.Lock()
         self.answers, self.pages, self.current = {}, {}, None
+        self.stuck = set()  # sessions of pages that gave no answer
 
     # The connection
 
@@ -553,7 +554,10 @@ class Chrome:
         if answer is None:
             if done and stop_at_dialog and page and page.dialog:
                 return {}
-            raise Gone("The page was closed.") if done else ChromeError("The page does not respond.")
+            if done:
+                raise Gone("The page was closed.")
+            self.stuck.add(session)
+            raise ChromeError("The page does not respond. Open its address once more with open_url.")
         if "error" in answer:
             said = answer["error"].get("message", "")
             raise (Gone if "context" in said or "Session" in said or "destroyed" in said else ChromeError)(said)
@@ -942,13 +946,13 @@ class OwnTab(Chrome):
                 self.current = self.target and self.send("Target.attachToTarget", targetId=self.target, flatten=True)["sessionId"]
             except ChromeError:
                 self.current = None  # the person closed it
-            if not self.current:
-                self.target = self.send("Target.createTarget", url="about:blank", background=self.quiet)["targetId"]
-                self.current = self.send("Target.attachToTarget", targetId=self.target, flatten=True)["sessionId"]
             with self.news:
-                self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE)
-        elif self.quiet and self.page.typed:  # "Leave page?" would bring Chrome to the front, and what was written there would be lost
-            self.join(self.send("Target.createTarget", url="about:blank", background=True)["targetId"])
+                self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE if self.current else 0)
+        # After "Leave page?" Chrome would come to the front, and what was written there would be lost. The address goes straight into the
+        # new tab: when an empty one was sent on at once, it often never answered again.
+        if self.current not in self.pages or self.current in self.stuck or self.quiet and self.page.typed:
+            self.join(self.send("Target.createTarget", url=url, background=self.quiet)["targetId"])
+            return
         quiet, self.quiet = self.quiet, False  # no window of its own: it stays among the person's tabs
         try:
             super().open(url)
