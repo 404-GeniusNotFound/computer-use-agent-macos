@@ -44,6 +44,8 @@ PAGES = {
         <script>const log=[],add=t=>{log.push(t);r.textContent=log.join(' ')};e.focus();
         e.addEventListener('beforeinput',ev=>{ev.preventDefault();if(ev.inputType=='insertText')add('['+ev.data+']')});
         addEventListener('keydown',ev=>{ev.preventDefault();add((ev.ctrlKey?'Ctrl+':'')+(ev.shiftKey?'Shift+':'')+ev.key);if(ev.key=='End')d.hidden=false})</script>""",
+    "/cells": START + """<input id=a aria-label=First><input aria-label="Card number"><button onclick="r.textContent='Pressed'">Go</button><p id=r>Nothing yet</p>
+        <script>a.focus();document.onkeydown=e=>{if(document.activeElement===document.body)r.textContent='Shortcut '+e.key};oninput=()=>r.textContent='Now '+a.value</script>""",
     "/inner": "<input aria-label=Coupon oninput=\"parent.r.textContent='Coupon '+value\">",
     "/inner2": "<button onclick=\"textContent='Agreed to cookies'\">Agree</button>",
 }
@@ -53,6 +55,7 @@ class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/slow", "/slower"):
             time.sleep(1.2 if self.path == "/slow" else 6)  # the old page stays up meanwhile, and must not be taken for the new one
+        self.path = self.path.partition("?")[0]
         self.send_response(200 if self.path in PAGES else 404)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -96,6 +99,7 @@ def main():
         began = time.time()
         agent.warm()
         print(f"    {time.time() - began:5.2f} s  getting ready")
+        agent_v2.MAX_CALLS = 80  # this is one long tour, not one task
         task = agent_v2.Task(agent)
         step("open_url", "Paragraph number 0", url=f"{base}/long")
         step("scroll", "Paragraph number 399", direction="bottom")
@@ -126,7 +130,12 @@ def main():
         step("press", "Kept", screen=task.number, marks=[number("Cancel")])
         step("open_url", "Empty", url=f"{base}/editor")
         step("editor", "Return could send", wrong=True, items=[{"key": "Enter"}])
-        step("editor", "[7] ArrowRight", items=[{"text": "7"}, {"key": "ArrowRight"}])
+        step("editor", "7 ArrowRight", items=[{"text": "7"}, {"key": "ArrowRight"}])
+        step("open_url", "Nothing yet", url=f"{base}/cells")
+        step("editor", "Now 12", wrong=True, items=[{"text": "12"}, {"key": "Tab"}, {"text": "34"}])  # the second is for a card
+        step("open_url", "Nothing yet", url=f"{base}/cells?2")
+        step("editor", "Nothing yet", wrong=True, items=[{"key": "Tab"}, {"key": "Tab"}, {"text": " "}])  # a space would press the button
+        step("open_url", "Empty", url=f"{base}/editor")
         real, agent_v2.EDITOR = agent_v2.EDITOR, re.compile(re.escape(f"{base}/editor"))
         step("editor", "Tab Enter [Our plan] Escape Ctrl+m Shift+Tab", items=[{"key": "Tab"}, {"key": "Enter"}, {"text": "Our plan"}, {"key": "Escape"}, {"key": "Ctrl+M"}, {"key": "Shift+Tab"}])
         step("editor", "A window is open on the page", wrong=True, items=[{"key": "End"}, {"key": "Enter"}])

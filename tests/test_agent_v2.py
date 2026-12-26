@@ -85,7 +85,7 @@ class TestSeeingAndShowing(unittest.TestCase):
             task.call(*OPEN)
             keys = []
             agent.tools.surface = "web"
-            agent.tools.chrome = SimpleNamespace(secret_field=lambda: field, keyboard=keys.append)
+            agent.tools.chrome = SimpleNamespace(secret_field=lambda: field, keyboard=lambda items, may_type: keys.append(may_type("Cell") and not may_type("Card number") and items))
             agent.tools.in_chrome = lambda act, *given: act(*given)
             task.call("editor", {"items": items})
             self.assertEqual((bool(task.result), len(keys)), (ends, sent), (items, field))

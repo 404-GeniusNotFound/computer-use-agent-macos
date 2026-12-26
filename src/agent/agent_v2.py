@@ -1096,7 +1096,11 @@ class Task:
         before = state(self.seen)
         self.agent.show(text="Writing: " + next((item["text"][:40] for item in items if "text" in item), "moving around"))
         self.repeatable = False
-        self.agent.tools.in_chrome(self.agent.tools.chrome.keyboard, items)
+        try:
+            self.agent.tools.in_chrome(self.agent.tools.chrome.keyboard, items, None if google else lambda name: bool(name) and not SECRET_FIELD.search(name))
+        except ToolError as error:  # some of it may have arrived
+            self.acted += 1
+            raise self.failed(f"{error}\n{self.fresh()}", "I couldn't type that where it belongs.") from None
         self.acted += 1
         if typed := " ".join(item["text"] for item in items if "text" in item):
             self.last_typed = {"text": typed, "label": ""}  # so that Return asks

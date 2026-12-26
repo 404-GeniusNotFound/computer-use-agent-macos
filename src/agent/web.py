@@ -172,6 +172,11 @@ class Gone(ChromeError):
     """The page or the frame went away while it was being used, which is normal when a page changes."""
 
 
+# Whether the cursor is in something that is written in. Anywhere else a key could press a button or be a shortcut, such as # for deleting in Gmail.
+TAKES_TEXT = """(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
+    return !!e && (e.isContentEditable || e.matches('textarea, input:not([type=button], [type=submit], [type=reset], [type=image], [type=file], [type=checkbox], [type=radio])')); })()"""
+
+
 class Page:
     """A tab, or a frame from another site inside one."""
 
@@ -469,13 +474,21 @@ class Chrome:
             if (e.type === 'password' || /cc-|one-time-code/.test(e.autocomplete || '')) return 'password';
             return [e.ariaLabel, e.placeholder, e.name, e.id, ...[...(e.labels || [])].map(l => l.innerText)].filter(Boolean).join(' ') || ' '; })()""", self.page)
 
-    def keyboard(self, items):
-        """Keys and text for an editor that draws its own page, such as Google Slides, where there are no fields to type into."""
+    def keyboard(self, items, may_type=None):
+        """Keys and text for an editor that draws its own page, such as Google Slides, where there are no fields to type into.
+        With may_type, each text is typed letter by letter, because some cells, as in the tables of Desmos, take no text in one piece. It is
+        given the name of the field first, since a Tab may have led anywhere."""
         page = self.page
         for item in items:
             if self.run(OPEN_DIALOG, page):  # Return could send an invitation there
                 raise ChromeError("A window is open on the page. Close it first, with its own button.")
-            if "text" in item:
+            if "text" in item and may_type:
+                if not self.run(TAKES_TEXT, page) or not may_type(self.secret_field()):
+                    raise ChromeError("Stopped before typing the rest: the cursor is not in a field that may be written in here. Use press and type instead.")
+                for letter in item["text"]:
+                    for kind, more in (("keyDown", {"text": letter}), ("keyUp", {})):
+                        self.send("Input.dispatchKeyEvent", page.session, stop_at_dialog=True, type=kind, key=letter, windowsVirtualKeyCode=ord(letter) if letter.isdigit() else 0, **more)
+            elif "text" in item:
                 self.send("Input.insertText", page.session, stop_at_dialog=True, text=item["text"])
             else:
                 *held, name = item["key"].split("+")
