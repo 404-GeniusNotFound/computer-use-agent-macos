@@ -356,7 +356,11 @@ class Tools(v1.Tools):
     def open_in_own_chrome(self, url):
         """Google's editors need the person's account, so they open in a new tab of their own Chrome, where they are signed in."""
         if not self.own_tab.connect():
-            if not self.own_tab.running():
+            try:
+                address = self.own_tab.running()
+            except PermissionError:
+                raise NotAllowed("macOS doesn't let me connect to your Chrome yet. In System Settings, Privacy & Security, Files & Folders, turn on Google Chrome under Mac Agent. Then say: go on.") from None
+            if not address:
                 raise NotAllowed("I need your own Chrome for that, where you are signed in. Open chrome://inspect/#remote-debugging there and tick the box that allows it. Then say: go on.")
             self.waiting("Click Allow in Chrome")
             if not self.own_tab.ask():

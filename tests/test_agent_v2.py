@@ -101,6 +101,12 @@ class TestSeeingAndShowing(unittest.TestCase):
         tools, _ = self.around('ASN:0x0-0x2-"Terminal": ASN:0x0-0x4-"1Password": ASN:0x0-0x3-"Notes":')
         self.assertEqual(tools.app, "Notes")  # not a terminal and not a password app
 
+    def test_a_closed_chrome_folder_is_not_taken_for_a_switch_that_is_off(self):
+        tools = v2.Tools()
+        with patch.object(v2.web.Path, "read_text", side_effect=PermissionError(1, "Operation not permitted")):
+            with self.assertRaisesRegex(v2.NotAllowed, "Files & Folders"):
+                tools.open_url("https://slides.new")
+
     def test_the_window_in_front_that_may_not_be_read_is_named(self):
         agent, task, _ = begin(window("Notes: Plans"))
         agent.tools.app = "Chrome"

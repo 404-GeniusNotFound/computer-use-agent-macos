@@ -506,10 +506,12 @@ class OwnTab(Chrome):
         super().__init__(None)
 
     def running(self):
-        """The address, or None if it is not turned on. Chrome leaves the file behind when it closes, so the port is tried too."""
+        """The address, or None if it is not turned on. A PermissionError means that macOS keeps Chrome's files closed. Chrome leaves the file behind when it closes, so the port is tried too."""
         try:
             port, path = self.FILE.read_text().split()[:2]
             socket.create_connection(("127.0.0.1", int(port)), timeout=1).close()
+        except PermissionError:
+            raise
         except (OSError, ValueError):
             return None
         return f"ws://127.0.0.1:{port}{path}"
