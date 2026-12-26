@@ -385,6 +385,23 @@ def rubbed(before, after, areas):
     return left / was if was else None, around
 
 
+def rubbed_out(before, after, drawn, numbers):
+    """After rubbing out some of its own strokes: which of these can still be seen, and which of the others were damaged."""
+    ground, high, wide = ground_of(before), len(before), len(before[0])
+    ways = {n: through([tuple(point) for point in stroke["points"]], stroke.get("curved"), 0.5) for n, stroke in drawn.items()}
+
+    def ink(rows, x, y):
+        column, row = min(wide - 1, int(x * wide / 100)), min(high - 1, int(y * high / 100))
+        return any(far(one, ground) >= 60 for line in rows[max(0, row - 1):row + 2] for one in line[max(0, column - 1):column + 2])
+    kept = [point for n, way in ways.items() if n not in numbers for point in way]
+    left = []
+    for n in numbers:
+        alone = [point for point in ways[n] if all(math.dist(point, other) > 2 for other in kept)]
+        if sum(ink(after, *point) for point in alone) > len(alone) / 20:
+            left.append(n)
+    return left, [n for n, way in ways.items() if n not in numbers and any(ink(before, *point) and not ink(after, *point) for point in way)]
+
+
 def sketch(rows, columns=64, lines=26):
     """A picture in letters, so that a model that gets no pictures can tell what is drawn: . is the ground, and each other colour has a letter."""
     names = {"k": (0, 0, 0), "w": (255, 255, 255), "g": (128, 128, 128), "r": (220, 30, 30), "o": (255, 140, 0), "y": (250, 220, 40), "G": (30, 150, 60),
@@ -423,6 +440,7 @@ class Page:
         self.title, self.opener = target.get("title", ""), target.get("openerId")
         self.context, self.loading, self.dialog = None, False, None
         self.typed = False  # something was written in it, so it may ask before it is left
+        self.strokes = "", {}  # the address, and what it drew there by number
 
 
 # The keys that move, confirm or add a slide: the name that Chrome uses, its code, its number and the text it types.
@@ -753,6 +771,25 @@ class Chrome:
         given = self.send("Page.captureScreenshot", self.page.session, format="png", clip={
             "x": area["left"], "y": area["top"], "width": area["width"], "height": area["height"], "scale": min(1, 512 / area["width"])}, captureBeyondViewport=False)
         return pixels(base64.b64decode(given["data"]))
+
+    def drawn(self):
+        """The strokes that it drew on this page, by number, to rub them out or draw them again later."""
+        page, address = self.page, self.run("location.origin + location.pathname", self.page)
+        if page.strokes[0] != address:
+            page.strokes = address, {}
+        return page.strokes[1]
+
+    def rub_out(self, numbers, stopped=lambda: None):
+        """Follow its own strokes with the eraser that is chosen on the page, a little to each side too."""
+        drawn, before, area = self.drawn(), self.picture(), self.drawing_area()
+        for shift in (0, 2, -2):
+            wide, high = shift * 100 / area["width"], shift * 100 / area["height"]
+            self.draw([{**drawn[n], "points": [[min(100, max(0, x + wide)), min(100, max(0, y + high))] for x, y in drawn[n]["points"]]} for n in numbers], stopped)
+        time.sleep(0.3)
+        left, hit = rubbed_out(before, self.picture(), drawn, numbers)
+        for n in set(numbers) - set(left):
+            del drawn[n]
+        return left, hit
 
     def erase(self, areas, stopped=lambda: None):
         """Rub over whole areas [left, top, right, bottom], in percent, with the eraser that is chosen on the page. The lines are 4 points apart, closer than an eraser is wide."""

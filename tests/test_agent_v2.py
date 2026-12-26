@@ -425,12 +425,23 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
         task.call("look", {})
         agent.tools.surface, agent.tools.look = "web", lambda *a, **k: window("Paint")
         agent.tools.in_chrome, answers = (lambda do, *given: do(*given)), [(0.3, []), (0, [40, 30, 44, 32])]
-        agent.tools.chrome = SimpleNamespace(drawing=lambda: ["...."], erase=lambda areas, stopped: answers.pop(0))
+        agent.tools.chrome = SimpleNamespace(drawing=lambda: ["...."], drawn=lambda: {}, erase=lambda areas, stopped: answers.pop(0))
         self.assertIn("NOT erased: 30 percent", task.call("draw", {"erase": [[10, 10, 30, 20]]})[0])
         text = task.call("draw", {"erase": [[10, 10, 30, 20]]})[0]
         self.assertTrue("is gone" in text and "between [40, 30] and [44, 32]" in text, text)
         self.assertIn("Not finished yet", task.call("finish", {"say": "The hat is gone.", "evidence": ""})[0])
         self.assertIsNone(task.result)
+        drawn, answers = {}, [([], [1]), ([], [])]
+        agent.tools.chrome = SimpleNamespace(drawing=lambda: ["...."], drawn=lambda: drawn, draw=lambda strokes, stopped: None,
+                                             rub_out=lambda numbers, stopped: [drawn.pop(n) for n in numbers] and answers.pop(0))
+        head, hat = ({"points": [[1, 1], [2, 2]], "name": name} for name in ("head", "hat"))
+        self.assertIn("Your strokes: 1 head, 2 hat", task.call("draw", {"strokes": [head, hat]})[0])
+        text = task.call("draw", {"rub_out": [2]})[0]
+        self.assertIn("give again: [1]", text)
+        self.assertIn("left these strokes: [1]", task.call("finish", {"say": "The hat is gone.", "evidence": ""})[0])
+        self.assertTrue(task.call("draw", {"rub_out": [2]})[1])  # it is not there any more
+        self.assertFalse(task.call("draw", {"again": [1]})[1])
+        self.assertEqual((task.damaged, list(drawn)), (set(), [1]))
         for wrong in ([[30, 10, 10, 20]], [[1, 2, 3]], [["a", 1, 2, 3]], "all"):
             self.assertTrue(task.call("draw", {"erase": wrong})[1], wrong)
 

@@ -184,12 +184,14 @@ TOOLS = [
     tool("draw", "Draw, erase or drag with the mouse on a web page, such as a drawing site. First press the tool and the colour you want on the page. Each stroke is a list of [x, y] points in percent of the "
          "drawing area: [0, 0] is its upper left corner and [100, 100] its lower right one. The mouse is held down from the first point to the last. With curved the line goes smoothly through the points, "
          "so 8 points and the first one again make a circle; without it the lines are straight. One stroke from a thing to another place drags it. Plan the whole drawing first, and give all strokes of one colour in one call. "
-         "To erase, choose the eraser on the page and give erase instead of strokes: each area is [left, top, right, bottom] in percent, and all in it goes. "
-         "Use several small areas that keep off what should stay. You are told what is left and what was hit around them; draw again what should have stayed. "
+         "Give each stroke a name, such as hat brim; the strokes you drew are listed with numbers. "
+         "To remove some of them, choose the eraser on the page and give only their numbers in rub_out. You are told which others were damaged: choose their pen and colour again and give their numbers in again. "
+         "For what you did not draw yourself, use erase: each area is [left, top, right, bottom] in percent, and all in it goes. "
          "You get the drawing back as rows of letters to check. Without strokes you only get that.",
          strokes={"type": "array", "maxItems": MAX_STROKES, "items": {"type": "object", "required": ["points"], "additionalProperties": False, "properties": {
              "points": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
-             "curved": {"type": "boolean"}}}},
+             "curved": {"type": "boolean"}, "name": {"type": "string"}}}},
+         rub_out={"type": "array", "maxItems": MAX_STROKES, "items": {"type": "integer"}}, again={"type": "array", "maxItems": MAX_STROKES, "items": {"type": "integer"}},
          erase={"type": "array", "maxItems": 12, "items": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}}),
     tool("enter", "Press Return in the field you just typed in. Websites only."),
     tool("scroll", "Move a web page, or the list in the middle of it. Down unless you say otherwise.", direction={"type": "string", "enum": ["down", "up", "top", "bottom"]}),
@@ -795,7 +797,8 @@ class Task:
         self.sent_to_help = False  # it wanted to give up without reading how it is done
         self.not_right = {}  # boxes on slides that could not be written as asked, and why
         self.drew = False  # a drawing has no words that could prove it
-        self.rubbed = ""  # what the last erasing left or hit, until something was drawn or erased after it
+        self.rubbed = ""  # what erasing an area left or hit, until something was drawn after it
+        self.damaged, self.sent_back = set(), 0  # its own strokes that an eraser hit or left, and how often it was told so at the end
         self.on_slides = ""  # what the slides said when they were read back
         self.repeatable = True  # what was written in an editor can't be done again from a list of controls
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
@@ -932,7 +935,7 @@ class Task:
         if name == "editor":
             return self.edit(given.get("items"))
         if name == "draw":
-            return self.draw(given.get("strokes") or [], given.get("erase") or [])
+            return self.draw(given.get("strokes") or [], given.get("erase") or [], given.get("rub_out") or [], given.get("again") or [])
         if name == "look_around":
             tools = self.agent.tools
             earlier = tools.surface, tools.app
@@ -1305,7 +1308,7 @@ class Task:
         after = self.agent.look_settled(before)
         return f"{'Done, and the screen changed.' if state(after) != before else 'Sent, but nothing on the screen seems to have changed.'}\n{self.show(after)}"
 
-    def draw(self, strokes, erase=()):
+    def draw(self, strokes, erase=(), rub_out=(), again=()):
         """The mouse with its button held down. What a drawing shows is not among the controls and texts, so it comes back as letters."""
         tools = self.agent.tools
         if tools.surface != "web":
@@ -1319,18 +1322,33 @@ class Task:
         if not isinstance(erase, (list, tuple)) or len(erase) > 12 or strokes and erase or not all(
                 isinstance(one, list) and len(one) == 4 and point(one[:2]) and point(one[2:]) and one[0] < one[2] and one[1] < one[3] for one in erase):
             raise Refused("Give strokes or erase, not both. Erase takes up to 12 areas [left, top, right, bottom] from 0 to 100.")
+        drawn = tools.in_chrome(tools.chrome.drawn)
+        if sum(map(bool, (strokes, erase, rub_out, again))) > 1 or not all(isinstance(some, (list, tuple)) and all(isinstance(n, int) and n in drawn for n in some) for some in (rub_out, again)):
+            raise Refused(f"Give one of strokes, erase, rub_out and again. The strokes that can be named by number: {self.strokes(drawn)}.")
+        rub_out, strokes = list(dict.fromkeys(rub_out)), [drawn[n] for n in dict.fromkeys(again)] or strokes
         self.check_stop()
-        self.repeatable = self.repeatable and not strokes and not erase
+        self.repeatable = self.repeatable and not strokes and not erase and not rub_out
         before = tools.in_chrome(tools.chrome.drawing)
-        if strokes or erase:
-            self.agent.show(text="Erasing" if erase else "Drawing")
+        if strokes or erase or rub_out:
+            self.agent.show(text="Erasing" if erase or rub_out else "Drawing")
+            names = {n: stroke.get("name") or "" for n, stroke in drawn.items()}
             try:
-                rest, around = tools.in_chrome(tools.chrome.erase, erase, self.check_stop) if erase else (tools.in_chrome(tools.chrome.draw, strokes, self.check_stop), [])
+                if rub_out:
+                    left, hit = tools.in_chrome(tools.chrome.rub_out, rub_out, self.check_stop)
+                elif erase:
+                    rest, around = tools.in_chrome(tools.chrome.erase, erase, self.check_stop)
+                else:
+                    tools.in_chrome(tools.chrome.draw, strokes, self.check_stop)
             except ToolError as error:
                 raise self.failed(f"{error}\n{self.fresh()}", "I couldn't draw there.") from None
             self.acted += 1
             self.drew = True
-            self.rubbed = ""
+            if strokes:
+                self.rubbed = ""
+                self.damaged -= set(again)
+            if strokes and not again:
+                first = max(drawn, default=0) + 1
+                drawn.update((first + n, stroke) for n, stroke in enumerate(strokes))
             time.sleep(0.3)
         now = tools.in_chrome(tools.chrome.drawing)
         self.seen = tools.look()
@@ -1339,9 +1357,18 @@ class Task:
             came = ("There was nothing drawn in these areas. " if rest is None else "All in these areas is gone. " if not rest else
                     f"NOT erased: {max(1, round(rest * 100))} percent of what was drawn in these areas is still there. Check that the eraser is chosen, and erase again. ")
             came += f"Around them something was hit too, between {around[:2]} and {around[2:]}: draw it again if it should have stayed. " if around else ""
-            self.rubbed = came if rest or around else ""
-        return (f"{came}The drawing area now, 64 letters wide and 26 rows high. A dot is the ground; k black, w white, g grey, r red, o orange, y yellow, G green, b blue, c light blue, p purple, "
+            self.rubbed += came if rest or around else ""
+        if rub_out:
+            self.damaged = self.damaged - set(rub_out) | set(left) | set(hit)
+            named = lambda some: ", ".join(f"{n} {names[n]}".strip() for n in some)
+            came = (f"NOT gone: {named(left)}. Check that the eraser is chosen, and rub them out again. " if left else "These strokes are gone. ") + (
+                f"Damaged by the eraser: {named(hit)}. Choose their pen and colour, then give again: {hit}. " if hit else "")
+        return (f"{came}{f'Your strokes: {self.strokes(drawn)}. ' if drawn else ''}The drawing area now, 64 letters wide and 26 rows high. A dot is the ground; k black, w white, g grey, r red, o orange, y yellow, G green, b blue, c light blue, p purple, "
                 "m pink, n brown:\n" + "\n".join(now) + f"\n{self.show(self.seen, MAX_SCREEN - 2200)}")
+
+    @staticmethod
+    def strokes(drawn):
+        return ", ".join(f"{n} {str(stroke.get('name') or '')[:30]}".strip() for n, stroke in list(drawn.items())[-60:]) or "none"
 
     def several(self, screen, steps):
         """Steps chosen together from one screen. Each is checked again on the screen as it is when its turn comes."""
@@ -1388,6 +1415,10 @@ class Task:
         proof = v1.plain(evidence)
         if self.not_right:
             raise self.failed("Not accepted, because this is not right yet:\n" + "\n".join(self.not_right.values()), "I couldn't write everything on the slides. Please check them.")
+        if self.damaged and self.sent_back < 2:
+            self.sent_back += 1
+            raise Refused(f"Not finished yet. The eraser damaged or left these strokes: {sorted(self.damaged)}. Choose the pen and colour and give their numbers in again, or the eraser and rub_out for what should go. "
+                          "If you finish without that, say honestly what is not right.")
         if self.rubbed:
             said, self.rubbed = self.rubbed, ""  # only once: it may be as it should be
             raise Refused(f"Not finished yet. {said}Look at the letters: put it right, or finish again if all is as it should be, and say honestly what is not.")

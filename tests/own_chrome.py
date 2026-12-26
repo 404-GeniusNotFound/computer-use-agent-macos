@@ -51,12 +51,13 @@ PAGES = {
     "/": b"<title>Links</title><a href=/paint target=_blank rel=noopener>Paint</a>",
     "/paint": b"""<title>Paint</title><body style='margin:0'><button style='position:absolute;left:300px;top:100px'>Undo</button>
       <div title='Eraser' class='tool selected' style='position:absolute;left:620px;top:10px;width:24px;height:24px'></div>
-      <div data-color='#d22' style='position:absolute;left:620px;top:50px;width:16px;height:16px;background:#d22'></div><canvas width=600 height=400></canvas><script>
+      <div data-color='#d22' style='position:absolute;left:620px;top:50px;width:16px;height:16px;background:#d22'></div><div class='pen'></div><canvas width=600 height=400></canvas><script>
       const c = document.querySelector('canvas'), g = c.getContext('2d'); let on = false;
       g.fillStyle = '#fff'; g.fillRect(0, 0, 600, 400); g.lineWidth = 6; g.strokeStyle = '#d22';
       c.onmousedown = e => { on = true; g.beginPath(); g.moveTo(e.offsetX, e.offsetY); };
       c.onmousemove = e => { if (on && e.buttons) { g.lineTo(e.offsetX, e.offsetY); g.stroke(); } };
       onmouseup = () => on = false;
+      document.querySelector('.pen').onclick = () => { g.strokeStyle = '#d22'; g.lineWidth = 6; };
       document.querySelector('.tool').onclick = () => { g.strokeStyle = '#fff'; g.lineWidth = 10; };</script>"""}
 
 
@@ -96,6 +97,16 @@ def behind_another_tab(tools, address):
     assert tools.own_tab.erase([[60, 60, 90, 90]])[0] == 0
     now = tools.own_tab.drawing()
     assert not re.search("[^.w]", "".join(row[39:57] for row in now[16:23])) and now[5:13] == rows[5:13], now
+    drawn = tools.own_tab.drawn()  # two lines that cross: one goes, and the other is drawn again where it was cut
+    drawn.update({1: {"points": [[5, 90], [35, 60]]}, 2: {"points": [[5, 60], [35, 90]]}})
+    document = tools.own_tab.page
+    tools.own_tab.run("document.querySelector('.pen').click()", document)
+    tools.own_tab.draw(list(drawn.values()))
+    tools.own_tab.run("document.querySelector('.tool').click()", document)
+    assert tools.own_tab.rub_out([1]) == ([], [2]) and list(drawn) == [2], drawn
+    tools.own_tab.run("document.querySelector('.pen').click()", document)
+    tools.own_tab.draw([drawn[2]])
+    assert web.rubbed_out(tools.own_tab.picture(), tools.own_tab.picture(), drawn, []) == ([], [])
     try:
         tools.own_tab.draw([{"points": [[53, 28], [90, 90]]}])
         raise AssertionError("it began to draw on a button")
