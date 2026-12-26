@@ -412,6 +412,14 @@ class Chrome:
             x, y, page = x + corner[0], y + corner[1], page.parent
         return page, x, y
 
+    def process(self):
+        """The number of this Chrome's main process."""
+        try:
+            told = self.send("SystemInfo.getProcessInfo")["processInfo"]
+        except (ChromeError, KeyError):
+            return 0
+        return next((int(one["id"]) for one in told if one["type"] == "browser"), 0)
+
     def raise_page(self):
         """Bring the page it is working on to the front, and Chrome with it."""
         self.send("Page.bringToFront", self.page.session)

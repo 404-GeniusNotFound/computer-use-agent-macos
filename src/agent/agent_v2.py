@@ -581,8 +581,9 @@ class Display:
     def send(self):
         while True:
             what = self.latest.get()
-            while not self.latest.empty():  # only the newest one matters
-                what = self.latest.get()
+            while not self.latest.empty():  # only the newest one matters, except which app is being opened
+                newer = self.latest.get()
+                what = {**({"opens": what["opens"]} if "opens" in what and "text" in newer else {}), **newer}
             self.panel("/work", **what)
 
 
@@ -1389,14 +1390,16 @@ class AgentV2(v1.VoiceAgent):
         return {"app": app, "window": title[:80]} if app else {}
 
     def bring_to_front(self):
-        """The person wants to see the window it is working in."""
+        """The person wants to see the window it is working in. Returns the process that the panel should bring forward, or 0."""
         try:
             if self.tools.surface == "web":
                 self.tools.chrome.raise_page()
+                return self.tools.chrome.process()  # it may be one of two Chromes, so a name is not enough
             elif self.tools.surface == "app":
                 subprocess.run(["open", "-a", self.tools.app], capture_output=True, timeout=10, check=False)
         except (web.ChromeError, OSError, subprocess.SubprocessError) as error:
             self.log(f"[agent] could not show the window: {error}")
+        return 0
 
     def tool_call(self, name, arguments):
         task = self.task
@@ -1472,7 +1475,8 @@ class AgentV2(v1.VoiceAgent):
                 return seen
 
     def take(self, step, target):
-        self.show(text=doing(step))
+        opens = step.get("app") if step["action"] == "open_app" else getattr(self.tools, "app", "") if step["action"] == "new_document" else ""
+        self.show(text=doing(step), **({"opens": opens} if opens else {}))  # in the background, the panel gives the front back if this app takes it
         if step["action"] == "new_document":
             return self.tools.new_document()
         if step["action"] == "scroll" and self.tools.surface == "web":

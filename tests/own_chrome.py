@@ -68,6 +68,7 @@ def main():
             seen = tools.look()
             assert title in seen["text"] and "Private" not in json.dumps(seen), seen
         assert asked == ["Click Allow in Chrome"], asked
+        assert tools.own_tab.process() == chrome.pid, "the wrong Chrome would come forward"
         assert [p.target for p in tools.own_tab.pages.values()] == [tools.own_tab.page.target], "it is connected to more than its own tab"
         port = web.OwnTab.FILE.read_text().split()[0]
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as reply:

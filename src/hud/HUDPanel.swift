@@ -1879,6 +1879,7 @@ class HUDLocalServer {
                     WorkWindow.shared.end(nil)
                 } else {
                     self?.panel?.showWork(text ?? "Working")
+                    if let opens = bodyData["opens"] as? String { FrontKeeper.shared.expect(opens) }
                     WorkWindow.shared.work(text ?? "Working", app: bodyData["app"] as? String ?? "", window: bodyData["window"] as? String ?? "")
                 }
             }

@@ -1142,9 +1142,8 @@ class ChromeBridgeDaemon:
                 self._send_http_response(sock, 200, "OK", {"ok": True})
                 return
             if method == "POST" and path == "/api/show-work":
-                if hasattr(self.voice_agent, "bring_to_front"):
-                    self.voice_agent.bring_to_front()
-                self._send_http_response(sock, 200, "OK", {"ok": True})
+                process = self.voice_agent.bring_to_front() if hasattr(self.voice_agent, "bring_to_front") else 0
+                self._send_http_response(sock, 200, "OK", {"ok": True, "process": process})
                 return
 
             # GET /hud/status

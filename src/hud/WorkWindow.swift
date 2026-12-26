@@ -32,6 +32,7 @@ final class WorkWindow: NSPanel {
     private var stopButton: NSButton!
     private var steps: [String] = []
     private var running = false
+    private var placed = false
     private var hideTimer: Timer?
 
     override var canBecomeKey: Bool { false }
@@ -131,7 +132,7 @@ final class WorkWindow: NSPanel {
         if WorkMode.behind && !closedByPerson { appear() }
     }
 
-    /// What came of it. It is shown for a while, also when the window was closed during the work.
+    /// What came of it. It is shown for a while, unless the person closed the window during the work.
     func end(_ text: String?) {
         guard running || text != nil else { return }
         running = false
@@ -143,7 +144,7 @@ final class WorkWindow: NSPanel {
             step.stringValue = text
             earlier.stringValue = ""
             refresh()
-            if WorkMode.behind { appear() }
+            if WorkMode.behind && !closedByPerson { appear() }
         }
         hideTimer?.invalidate()
         hideTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in self?.orderOut(nil) }
@@ -175,7 +176,8 @@ final class WorkWindow: NSPanel {
 
     private func appear() {
         guard !isVisible else { return }
-        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) || frame.origin == .zero, let screen = NSScreen.main?.visibleFrame {
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) || !placed, let screen = NSScreen.main?.visibleFrame {
+            placed = true
             setFrameOrigin(NSPoint(x: screen.maxX - frame.width - 16, y: screen.maxY - frame.height - 16))
         }
         orderFrontRegardless()
@@ -193,16 +195,22 @@ final class WorkWindow: NSPanel {
 
     @objc private func showIt() {
         FrontKeeper.shared.allow(for: 3)
-        BridgeIPCClient.shared.request("/api/show-work", method: "POST") { _ in }
+        BridgeIPCClient.shared.request("/api/show-work", method: "POST") { answer in
+            guard let process = answer["process"] as? Int, process > 0 else { return }
+            NSRunningApplication(processIdentifier: pid_t(process))?.activate()
+        }
     }
 }
 
 /// Some apps come to the front by themselves when they open or get a new window. While the agent works in the background, the app
-/// that the person was in then gets the front back. When the person switched, by a click or with the Command key, nothing is done.
+/// that the person was in then gets the front back. That is only done to the app that the agent is just opening, for a few seconds
+/// and once. Everything else, such as a password question, Spotlight, the Dock or another desktop, is the person's own.
 final class FrontKeeper {
     static let shared = FrontKeeper()
     private var front: NSRunningApplication?
     private var allowedUntil = Date.distantPast
+    private var expected = ""
+    private var expectedUntil = Date.distantPast
     private var watching = false
     var isNeeded: () -> Bool = { false }
 
@@ -216,6 +224,12 @@ final class FrontKeeper {
         }
     }
 
+    /// The agent is about to open this app.
+    func expect(_ app: String) {
+        if NSWorkspace.shared.frontmostApplication?.localizedName?.caseInsensitiveCompare(app) == .orderedSame { return }  // the person is in it
+        (expected, expectedUntil) = (app, Date().addingTimeInterval(6))
+    }
+
     func allow(for seconds: Double) { allowedUntil = Date().addingTimeInterval(seconds) }
 
     /// Whether a change of the front app was the person's own doing.
@@ -225,11 +239,15 @@ final class FrontKeeper {
         let clicks = [CGEventType.leftMouseDown, .leftMouseUp, .rightMouseDown].map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }
         let modifier = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged)
         guard isNeeded(), Date() > allowedUntil, !Self.isPersons(sinceClick: clicks.min() ?? 0, sinceModifier: modifier),
+              Date() < expectedUntil, app.localizedName?.caseInsensitiveCompare(expected) == .orderedSame,
               let before = front, !before.isTerminated, before != app else {
             front = app
             return
         }
-        before.activate()
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(before.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        expectedUntil = .distantPast  // once. If the app comes again, someone wants it
+        before.activate()  // macOS may refuse this to an app that isn't active, so the same is asked for in the other way too
+        let element = AXUIElementCreateApplication(before.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.5)  // an app that hangs must not hold up the panel
+        AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
 }
