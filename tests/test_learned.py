@@ -69,6 +69,24 @@ def test_what_the_person_taught_stays_and_comes_first():
     assert [n["number"] for n in learned.notes_for("Notes")] == [taught["number"], own["number"]]
 
 
+def test_what_was_learned_reaches_gemini_when_the_app_was_opened_before_it_was_asked():
+    own = learned.add("example.com", NOTE)
+    taught = learned.add("example.com", "A list has eggs at the top and the date below.", taught=True)
+    gemini = Gemini(("press", {"on": "Add"}), ("finish", {"say": "Added.", "evidence": "Milk added"}))
+    agent = agent_with(gemini, SHOP, ADDED)
+    agent.run("Open https://www.example.com/list and add eggs")
+    assert gemini.sent[0].count(NOTE) == 1 and gemini.sent[0].count("eggs at the top") == 1
+    assert learned.load()["notes"][0]["helped"] == 1 and {own["number"], taught["number"]} == {n["number"] for n in learned.load()["notes"]}
+
+
+def test_what_was_taught_for_an_app_is_known_before_it_is_open():
+    taught = learned.add("Notes", "A lab header has the date and the bench.", taught=True)
+    learned.add("Notes", NOTE)
+    gemini = Gemini(("finish", {"say": "Done."}))
+    agent_with(gemini, CHAT).run("Write the heading we use for the lab")
+    assert f"(note {taught['number']}, for Notes) A lab header" in gemini.sent[0] and NOTE not in gemini.sent[0]
+
+
 def test_teaching_listing_and_forgetting():
     agent = agent_with(Gemini())
     assert agent.run("Remember for Notes: new ones go in the folder called Work") == (True, "Got it. I'll remember that for Notes.")

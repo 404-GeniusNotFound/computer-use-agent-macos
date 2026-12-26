@@ -709,6 +709,7 @@ class Task:
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
         self.trail, self.trouble = [], 0  # every call with what came of it, and how many went wrong
         self.places, self.used, self.read = [], set(), []  # where it was, which of its notes it was given, and what it saw
+        self.asked_at, self.told = set(), set()  # the places whose notes Gemini has had, and the numbers of the notes
         self.asked_for_front = False
         self.declined = False  # the person said no or nothing, so the end says nothing about how well it worked
         self.stuck = False  # it needs the person to show it how
@@ -791,11 +792,14 @@ class Task:
         """What it has learned about the place it has just come to. Each note is given once in a task."""
         tools = self.agent.tools
         place = learned.place_of(self.seen["url"], getattr(tools, "app", "") if tools.surface else "")
-        if not place or place in self.places:
+        if place and place not in self.places:
+            self.places.append(place)
+        if not place or place in self.asked_at:
             return ""
-        self.places.append(place)
+        self.asked_at.add(place)
         notes = learned.notes_for(place)
         self.used |= {note["number"] for note in notes}
+        notes = [note for note in notes if note["number"] not in self.told]
         return cut(learned.in_words(notes), 1500) + "\n" if notes else ""
 
     def carry_out(self, name, arguments):
@@ -2086,7 +2090,10 @@ class AgentV2(v1.VoiceAgent):
         """What the person taught it for every task, and which places it has notes about."""
         notes, places = [note for note in learned.load()["notes"] if not note["place"]][-MAX_GENERAL:], learned.places()
         task.used |= {note["number"] for note in notes}
-        return learned.in_words(notes) + (f"You have notes about: {', '.join(places)[:600]}. You get them when you open one of these.\n" if places else "")
+        taught = learned.taught(task.agent.request)[:MAX_GENERAL]  # it may ask about these before it opens anything
+        task.told |= {note["number"] for note in taught}
+        told = "THE PERSON TAUGHT YOU EARLIER. Go by it where it fits, instead of asking again:\n" + "\n".join(f"- (note {note['number']}, for {note['place']}) {note['text']}" for note in taught) + "\n"
+        return learned.in_words(notes) + (cut(told, 2000) if taught else "") + (f"You have notes about: {', '.join(places)[:600]}. You get them when you open one of these.\n" if places else "")
 
     def head_start(self, request, task):
         """Open the app that the request names before Gemini is asked. It saves a whole turn, because Gemini would do that first."""
@@ -2098,7 +2105,6 @@ class AgentV2(v1.VoiceAgent):
             self.check_stop()
             task.failures = 0
             task.ready = "" if wrong else address[0].rstrip(".") if address else SITES[named[1].casefold()]
-            task.places.clear()  # Gemini has not seen this answer, so it still gets the notes for this place with the first screen
             return f"{task.ready} is already open.\n" if task.ready else ""
         if IN_FRONT.search(words) and not re.match(r"(don'?t|do not|never)\b", words, re.I):
             seen, wrong = task.call("look_around", {})
@@ -2164,6 +2170,7 @@ class AgentV2(v1.VoiceAgent):
             self.turn_open = True
             self.tasks += 1
             task.answered, task.waits = time.time(), []
+            task.asked_at, task.used = set(), set()  # Gemini has seen nothing of what was done so far, so it still gets the notes
             self.brain.send(f"{'A NEW REQUEST. ' if self.tasks > 1 else self.before_this()}THE PERSON SAID: {request}\n"
                             f"{self.heard()}{self.taught_now()}{ready}\n{self.what_it_knows(task)}{task.notes_here()}{task.screen_now}")
             asked_gemini = True

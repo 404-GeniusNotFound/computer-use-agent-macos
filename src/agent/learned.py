@@ -105,6 +105,12 @@ def notes_for(place):
     return sorted(here, key=lambda note: (note["taught"], note["helped"] - note["hurt"], note["number"]), reverse=True)[:MAX_HERE]
 
 
+def taught(request):
+    """What the person taught for one app or site. Those that share the most words with the request come first, then the newest."""
+    asked = {word for word in words(request) if len(word) > 2}
+    return sorted((note for note in load()["notes"] if note["place"] and note["taught"]), key=lambda note: (len(asked & set(words(note["text"]))), note["number"]), reverse=True)
+
+
 def places():
     """Where it has notes for, so that Gemini knows before it goes looking for help elsewhere."""
     return sorted({note["place"] for note in load()["notes"] if note["place"]})
