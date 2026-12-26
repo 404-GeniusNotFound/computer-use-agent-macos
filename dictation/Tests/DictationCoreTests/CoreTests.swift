@@ -58,17 +58,17 @@ final class TidyTests: XCTestCase {
     func testMyWords() {
         let words = Word.list(from: """
         # a comment
-        Sathvik
+        Marisol
         lang graph => LangGraph
         my email => me@example.com
-        sign off => Thanks,\\nSathvik
+        sign off => Thanks,\\nMarisol
         c++ => C++
         costs => $1
         """)
         XCTAssertEqual(words.count, 6)
-        XCTAssertEqual(Tidy.text("Ask sathvik about Lang  Graph.", words: words), "Ask Sathvik about LangGraph.")
-        XCTAssertEqual(Tidy.text("It's my email. Sathviks", words: words), "It's me@example.com. Sathviks")
-        XCTAssertEqual(Tidy.text("sign off", words: words), "Thanks,\nSathvik")
+        XCTAssertEqual(Tidy.text("Ask marisol about Lang  Graph.", words: words), "Ask Marisol about LangGraph.")
+        XCTAssertEqual(Tidy.text("It's my email. Marisols", words: words), "It's me@example.com. Marisols")
+        XCTAssertEqual(Tidy.text("sign off", words: words), "Thanks,\nMarisol")
         XCTAssertEqual(Tidy.text("I like c++ costs", words: words), "I like C++ $1")
     }
 

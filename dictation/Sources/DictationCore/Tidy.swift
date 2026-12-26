@@ -68,7 +68,7 @@ public struct Word: Equatable {
 
     public init(heard: String, typed: String) { self.heard = heard; self.typed = typed }
 
-    /// `Sathvik` fixes the capitals of a name. `sat vick => Sathvik` replaces what was heard. `\n` is a line break.
+    /// `Marisol` fixes the capitals of a name. `mary sol => Marisol` replaces what was heard. `\n` is a line break.
     public static func list(from file: String) -> [Word] {
         file.components(separatedBy: .newlines).compactMap { line in
             let line = line.trimmingCharacters(in: .whitespaces)

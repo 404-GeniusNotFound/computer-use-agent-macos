@@ -47,7 +47,7 @@ The menu has three other shortcuts, a copy of your last dictation, and Open at L
 
 ```
 LangGraph
-sat vick => Sathvik
+mary sol => Marisol
 my email => me@example.com
 ```
 
