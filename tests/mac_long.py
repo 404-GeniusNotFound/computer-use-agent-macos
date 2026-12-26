@@ -51,7 +51,16 @@ class NoBrain:
 def main():
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
-    questions, in_front, before = [], [], front()
+    subprocess.run(["open", "-a", "Finder"], check=False)  # as if someone were working in it
+    time.sleep(2)
+    questions, in_front, before, over = [], [], front(), threading.Event()
+
+    def watch():
+        while not over.wait(0.15):  # an app that comes to the front only for a moment counts too
+            now = front()
+            if not in_front or in_front[-1] != now:
+                in_front.append(now)
+
 
     def ask(question):
         questions.append(question)
@@ -61,6 +70,7 @@ def main():
     agent.work_in_front(False)
     task = agent_v2.Task(agent)
     began = time.time()
+    threading.Thread(target=watch, daemon=True).start()
 
     def step(name, expected, **given):
         started = time.time()
@@ -69,7 +79,6 @@ def main():
         print(f"{'ok ' if good else 'BAD'} {time.time() - started:5.2f} s  {name} {given}", flush=True)
         if not good:
             sys.exit(text[:3000])
-        in_front.append(front())
 
     def number(*names, role=""):
         found = next((m["mark"] for m in task.seen["marks"] if agent_v2.v1.plain(m["label"]) in names and role in m["role"].lower()), None)
@@ -80,6 +89,9 @@ def main():
         step("type", "Asha", screen=task.number, mark=number("name"), text="Asha")
         step("open_app", "Calculator", app="Calculator")
         step("press", "84", screen=task.number, marks=[number(*names) for names in KEYS])
+        step("menu", "View > Scientific", app="Calculator")
+        step("menu", "the screen changed", app="Calculator", path=["View", "Scientific"])
+        step("menu", "the screen changed", app="Calculator", path=["View", "Basic"])
         step("open_app", "TextEdit", app="TextEdit")
         step("new_document", "Untitled", app="TextEdit")
         page = next((m["mark"] for m in task.seen["marks"] if "textarea" in m["role"].lower().replace(" ", "")), None) or sys.exit(task.screen_now[:3000])
@@ -89,12 +101,14 @@ def main():
         step("press", "Thank you Asha, total 84", screen=task.number, marks=[number("place order")])
         step("finish", "ended", say="Ordered.", evidence="Thank you Asha")
         print(f"The whole task took {time.time() - began:.1f} s without Gemini. Asked: {questions}")
-        print(f"In front after each step: {in_front}")
-        if {"Calculator", "TextEdit"} & set(in_front) - {before}:
+        over.set()
+        print(f"In front, one after the other: {in_front}. Before: {before}")
+        if {"Calculator", "TextEdit", "Google Chrome"} & set(in_front) - {before}:
             sys.exit("An app came to the front, which would disturb someone using the Mac.")
         asked = len(questions) == 2 and "Place order" in questions[1]  # the first is about opening a page on this Mac itself
         sys.exit(0 if asked else "It should have asked before placing the order.")
     finally:
+        over.set()
         agent.close()
         subprocess.run(["pkill", "-f", "--", f"--user-data-dir={agent_v2.v1.CHROME_PROFILE}"], check=False)
 
