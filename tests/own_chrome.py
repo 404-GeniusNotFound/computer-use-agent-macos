@@ -51,11 +51,13 @@ PAGES = {
     "/": b"<title>Links</title><a href=/paint target=_blank rel=noopener>Paint</a>",
     "/paint": b"""<title>Paint</title><body style='margin:0'><button style='position:absolute;left:300px;top:100px'>Undo</button>
       <div title='Eraser' class='tool selected' style='position:absolute;left:620px;top:10px;width:24px;height:24px'></div>
-      <div data-color='#d22' style='position:absolute;left:620px;top:50px;width:16px;height:16px;background:#d22'></div><div class='pen'></div><canvas width=600 height=400></canvas><script>
+      <div data-color='#d22' style='position:absolute;left:620px;top:50px;width:16px;height:16px;background:#d22'></div><div class='pen'></div><i style='position:absolute;width:12px;height:12px;background:#000;pointer-events:none;display:none'></i><canvas width=600 height=400></canvas><script>
       const c = document.querySelector('canvas'), g = c.getContext('2d'); let on = false;
       g.fillStyle = '#fff'; g.fillRect(0, 0, 600, 400); g.lineWidth = 6; g.strokeStyle = '#d22';
       c.onmousedown = e => { on = true; g.beginPath(); g.moveTo(e.offsetX, e.offsetY); };
       c.onmousemove = e => { if (on && e.buttons) { g.lineTo(e.offsetX, e.offsetY); g.stroke(); } };
+      const i = document.querySelector('i');
+      onmousemove = e => { i.style.display = e.target === c && g.lineWidth > 6 ? '' : 'none'; i.style.left = e.clientX - 6 + 'px'; i.style.top = e.clientY - 6 + 'px'; };
       onmouseup = () => on = false;
       document.querySelector('.pen').onclick = () => { g.strokeStyle = '#d22'; g.lineWidth = 6; };
       document.querySelector('.tool').onclick = () => { g.strokeStyle = '#fff'; g.lineWidth = 10; };</script>"""}

@@ -766,8 +766,18 @@ class Chrome:
         """What is on the drawing area now, in letters."""
         return sketch(self.picture())
 
+    def step_aside(self, area):
+        """Move the pointer off the drawing area. Some sites show the eraser or brush at it, which would count as drawn."""
+        wide, high = self.run("[innerWidth, innerHeight]", self.page)
+        middle = min(high - 1, max(0, area["top"] + area["height"] / 2)), min(wide - 1, max(0, area["left"] + area["width"] / 2))
+        places = [(area["left"] - 8, middle[0]), (middle[1], area["top"] - 8), (area["left"] + area["width"] + 8, middle[0]), (middle[1], area["top"] + area["height"] + 8)]
+        x, y = next(((x, y) for x, y in places if 0 <= x < wide and 0 <= y < high), (0, 0))
+        self.send("Input.dispatchMouseEvent", self.page.session, stop_at_dialog=True, type="mouseMoved", x=x, y=y, button="none", buttons=0)
+        time.sleep(0.15)
+
     def picture(self):
         area = self.drawing_area()
+        self.step_aside(area)
         given = self.send("Page.captureScreenshot", self.page.session, format="png", clip={
             "x": area["left"], "y": area["top"], "width": area["width"], "height": area["height"], "scale": min(1, 512 / area["width"])}, captureBeyondViewport=False)
         return pixels(base64.b64decode(given["data"]))

@@ -1361,7 +1361,7 @@ class Task:
         if rub_out:
             self.damaged = self.damaged - set(rub_out) | set(left) | set(hit)
             named = lambda some: ", ".join(f"{n} {names[n]}".strip() for n in some)
-            came = (f"NOT gone: {named(left)}. Check that the eraser is chosen, and rub them out again. " if left else "These strokes are gone. ") + (
+            came = (f"NOT gone: {named(left)}. Check that the eraser is chosen, and rub them out once more; if only a trace stays, go on. " if left else "These strokes are gone. ") + (
                 f"Damaged by the eraser: {named(hit)}. Choose their pen and colour, then give again: {hit}. " if hit else "")
         return (f"{came}{f'Your strokes: {self.strokes(drawn)}. ' if drawn else ''}The drawing area now, 64 letters wide and 26 rows high. A dot is the ground; k black, w white, g grey, r red, o orange, y yellow, G green, b blue, c light blue, p purple, "
                 "m pink, n brown:\n" + "\n".join(now) + f"\n{self.show(self.seen, MAX_SCREEN - 2200)}")
@@ -1418,7 +1418,7 @@ class Task:
         if self.damaged and self.sent_back < 2:
             self.sent_back += 1
             raise Refused(f"Not finished yet. The eraser damaged or left these strokes: {sorted(self.damaged)}. Choose the pen and colour and give their numbers in again, or the eraser and rub_out for what should go. "
-                          "If you finish without that, say honestly what is not right.")
+                          "If only a small flaw is left, that is no reason to ask to be taught: finish, and say honestly what is not right.")
         if self.rubbed:
             said, self.rubbed = self.rubbed, ""  # only once: it may be as it should be
             raise Refused(f"Not finished yet. {said}Look at the letters: put it right, or finish again if all is as it should be, and say honestly what is not.")
