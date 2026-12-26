@@ -191,6 +191,10 @@ TOOLS = [
          from_person={"type": "boolean", "description": "True if the person told you this"}),
     tool("give_up", "End the task because it can't be done.", ["say"], say=TEXT),
 ]
+# The recipe for Google Slides is written by hand. With MAC_AGENT_SLIDES=learn Gemini gets only the keyboard there, and has to find out and remember how it works.
+LEARNS_SLIDES = os.environ.get("MAC_AGENT_SLIDES") == "learn"
+if LEARNS_SLIDES:
+    TOOLS = [one for one in TOOLS if one["name"] != "slides"]
 
 
 class Unavailable(RuntimeError):
@@ -1161,7 +1165,8 @@ class Task:
         if self.agent.tools.surface != "web":
             raise Refused(f"Only for a web page.\n{self.show(self.seen)}")
         google = EDITOR.match(self.seen["url"])
-        if PRESENTATION.match(self.seen["url"]):
+        presentation = PRESENTATION.match(self.seen["url"])
+        if presentation and not LEARNS_SLIDES:
             raise Refused("Use the slides tool in a presentation.")
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_KEYS or not all(
                 isinstance(item, dict) and len(item) == 1 and (item.get("key") in web.ALLOWED_KEYS or isinstance(item.get("text"), str) and item["text"]) for item in items):
@@ -1190,6 +1195,12 @@ class Task:
             self.acted += 1
             raise self.failed(f"{error}\n{self.fresh()}", "I couldn't type that where it belongs.") from None
         self.acted += 1
+        if presentation:  # it is one drawing, so what it says is not among the texts of the screen
+            tools = self.agent.tools
+            now = tools.in_chrome(slides.Slides(tools.chrome, self.check_stop).read)
+            self.on_slides = f"Slide {now.get('number')}: " + " | ".join(f"box {n}: {slides.text_of(box) or '(empty)'}" for n, box in enumerate(now["boxes"], 1))
+            self.seen = self.agent.look_settled(quick=True)
+            return f"Sent. The slide in front now says:\n{self.on_slides}\n{self.show(self.seen)}"
         if typed := " ".join(item["text"] for item in items if "text" in item):
             self.last_typed = {"text": typed, "label": ""}  # so that Return asks
         after = self.agent.look_settled(before)

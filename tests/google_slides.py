@@ -125,6 +125,12 @@ def main():
         do(task, slides=[{"slide": 1, "texts": ["Lost"]}], then_say="Done.")
         assert task.result == (True, "Done."), task.result
 
+        agent_v2.LEARNS_SLIDES = True  # with the keyboard alone, and what the slide says is read back
+        task = begin("Read it")
+        text, failed = task.call("editor", {"items": [{"key": "Escape"}]})
+        assert not failed and "box 1: Lost | box 2: Kept" in text, text
+        agent_v2.LEARNS_SLIDES = False
+
         task = begin("Create a presentation", base + "?panel#panel")
         do(task, slides=[{"slide": 1, "texts": ["Water", "Kept"]}], then_say="Done.")
         assert task.result == (True, "Done."), task.result
