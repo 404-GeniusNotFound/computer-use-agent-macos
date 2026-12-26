@@ -123,7 +123,7 @@ def main():
         step("press", "Delete all orders?", screen=task.number, marks=[number("Clean up")])
         step("press", "Kept", screen=task.number, marks=[number("Cancel")])
         step("open_url", "Empty", url=f"{base}/editor")
-        step("editor", "Only for a presentation", wrong=True, items=[{"key": "Tab"}])
+        step("editor", "Only for a document", wrong=True, items=[{"key": "Tab"}])
         real, agent_v2.EDITOR = agent_v2.EDITOR, re.compile(re.escape(f"{base}/editor"))
         step("editor", "Tab Enter [Our plan] Escape Ctrl+m Shift+Tab", items=[{"key": "Tab"}, {"key": "Enter"}, {"text": "Our plan"}, {"key": "Escape"}, {"key": "Ctrl+M"}, {"key": "Shift+Tab"}])
         step("editor", "A window is open on the page", wrong=True, items=[{"key": "End"}, {"key": "Enter"}])

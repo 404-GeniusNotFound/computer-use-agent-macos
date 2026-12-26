@@ -418,7 +418,9 @@ class Chrome:
         """Where a control is on the whole screen, for showing a cursor there. None for a tab or a dialog."""
         if "accept" in mark or mark.get("tab"):
             return None
-        page, x, y = self.aim(mark)
+        return self.on_screen(*self.aim(mark))
+
+    def on_screen(self, page, x, y):
         left, top, wide, high, inner_wide, inner_high = self.run("[screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight]", page)
         return left + (wide - inner_wide) / 2 + x, top + high - inner_high + y
 
@@ -504,6 +506,7 @@ class OwnTab(Chrome):
 
     def __init__(self):
         super().__init__(None)
+        self.target = None  # its tab, to come back to when the connection was lost
 
     def running(self):
         """The address, or None if it is not turned on. A PermissionError means that macOS keeps Chrome's files closed. Chrome leaves the file behind when it closes, so the port is tried too."""
@@ -537,8 +540,13 @@ class OwnTab(Chrome):
 
     def open(self, url):
         if self.current not in self.pages:
-            target = self.send("Target.createTarget", url="about:blank")["targetId"]
-            self.current = self.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+            try:
+                self.current = self.target and self.send("Target.attachToTarget", targetId=self.target, flatten=True)["sessionId"]
+            except ChromeError:
+                self.current = None  # the person closed it
+            if not self.current:
+                self.target = self.send("Target.createTarget", url="about:blank")["targetId"]
+                self.current = self.send("Target.attachToTarget", targetId=self.target, flatten=True)["sessionId"]
             with self.news:
                 self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE)
         super().open(url)

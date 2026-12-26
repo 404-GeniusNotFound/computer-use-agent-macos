@@ -70,6 +70,11 @@ jobs:
         if: always()
         timeout-minutes: 2
         run: python3 tests/own_chrome.py
+      - name: Write and change slides on a stand-in for Google Slides
+        if: always()
+        timeout-minutes: 3
+        env: {MAC_AGENT_HEADLESS: "1", MAC_AGENT_CHROME_PORT: "9448", MAC_AGENT_CHROME_PROFILE: "${{ runner.temp }}/chrome-slides"}
+        run: python3 tests/google_slides.py
       - name: One long task across a website, Calculator and TextEdit
         if: always()
         timeout-minutes: 3

@@ -41,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice_agent as v1  # noqa: E402
 import private  # noqa: E402
 import saved  # noqa: E402
+import slides  # noqa: E402
 import web  # noqa: E402
 from voice_agent import Stopped, ToolError  # noqa: E402
 
@@ -121,6 +122,8 @@ MAX_SCREEN = 8500
 
 EDITOR = re.compile(r"https://docs\.google\.com/(?:presentation|document|spreadsheets)/")
 OWN_CHROME = re.compile(r"https://(?:docs\.google\.com/(?:presentation|document|spreadsheets)/|(?:slides|docs|sheets)\.new(?:[/?#]|$))")
+PRESENTATION = re.compile(r"https://docs\.google\.com/presentation/")
+CHANGE = re.compile(r"\b(change|replace|rewrite|reword|rename|edit|update|correct|fix|shorten|shorter|longer|translate|instead|make the|overwrite|improve)\b", re.I)
 MAX_KEYS = 60
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 SCREEN = {"type": "integer", "description": "The number of the screen you read the control from"}
@@ -142,9 +145,13 @@ TOOLS = [
          ["screen", "steps"], screen=SCREEN, steps={"type": "array", "minItems": 1, "maxItems": MAX_LIST, "items": {
              "type": "object", "required": ["action"], "additionalProperties": False, "properties": {
                  "action": {"type": "string", "enum": ["press", "type", "enter", "scroll"]}, "mark": NUMBER, "text": TEXT}}}, then_finish=THEN_FINISH),
-    tool("editor", f"Work with the keyboard in Google Slides, Docs or Sheets, which have no fields to type into. Each item is one key or one text, in order. "
-         "Slides: open https://slides.new for a new one. Tab selects the next box on the slide, Enter starts writing in it, Escape twice leaves it, "
-         "Ctrl+M adds a slide. Read the answer to check what arrived.", ["items"],
+    tool("slides", "Write in the Google presentation that is open (https://slides.new makes a new one). Give every slide of the task in one call. texts are the boxes "
+         "of a slide from top to bottom, so first the title, then the text or subtitle; null leaves a box as it is, and a line break starts a new line. A number after the last slide adds slides. "
+         "Without texts it only reads the slide. Each box is checked after writing. then_say ends the task with that sentence if every box is right.", ["slides"],
+         slides={"type": "array", "minItems": 1, "maxItems": slides.MAX_SLIDES, "items": {"type": "object", "required": ["slide"], "additionalProperties": False, "properties": {
+             "slide": NUMBER, "texts": {"type": "array", "items": {"type": ["string", "null"]}}}}}, title={"type": "string", "description": "The name of the file, for a new presentation"}, then_say=TEXT),
+    tool("editor", "Work with the keyboard in Google Docs or Sheets, which have no fields to type into. Each item is one key or one text, in order. "
+         "Read the answer to check what arrived.", ["items"],
          items={"type": "array", "minItems": 1, "maxItems": MAX_KEYS, "items": {"type": "object", "additionalProperties": False, "properties": {
              "key": {"type": "string", "enum": web.ALLOWED_KEYS}, "text": TEXT}}}),
     tool("enter", "Press Return in the field you just typed in. Websites only."),
@@ -407,10 +414,19 @@ class Tools(v1.Tools):
         except (ToolError, OSError, subprocess.SubprocessError):
             return
         if place:
-            seconds = NEXT_KEY if time.time() - self.pointed < 1.5 else GLIDE
-            if self.pointer(x=place[0], y=place[1], seconds=seconds, doing=doing):
-                time.sleep(seconds)
-            self.pointed = time.time()
+            self.move_pointer(*place, doing)
+
+    def move_pointer(self, x, y, doing):
+        seconds = NEXT_KEY if time.time() - self.pointed < 1.5 else GLIDE
+        if self.pointer(x=x, y=y, seconds=seconds, doing=doing):
+            time.sleep(seconds)
+        self.pointed = time.time()
+
+    def point_at(self, x, y):
+        """The same for a point on the page, where there is no control."""
+        if self.visible and self.pointer:
+            self.chrome.raise_page()
+            self.move_pointer(*self.chrome.on_screen(self.chrome.page, x, y), "type")
 
     def apps_in_order(self):
         """The names of the apps that are open, the one in front first."""
@@ -582,6 +598,8 @@ class Task:
         self.ready = ""  # a page that was opened before Gemini was asked
         self.answered, self.waits = time.time(), []  # when Gemini last had something to go on, and how long it then took to choose each step
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
+        self.not_right = {}  # boxes on slides that could not be written as asked, and why
+        self.on_slides = ""  # what the slides said when they were read back
         self.repeatable = True  # what was written in an editor can't be done again from a list of controls
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
         try:
@@ -680,6 +698,8 @@ class Task:
             return f"It is already open.\n{self.show(self.seen)}"
         if name == "look":
             return self.show(self.agent.look_settled())
+        if name == "slides":
+            return self.write_slides(given)
         if name == "editor":
             return self.edit(given.get("items"))
         if name == "look_around":
@@ -828,10 +848,69 @@ class Task:
         self.agent.tools.in_front = True  # some apps only react when they are in front, so the next try is made there
         raise self.failed(f"Nothing changed on the screen. Try another way.\n{shown}", "I tried three times and nothing changed.")
 
+    def write_slides(self, given):
+        """Whole slides in one call. The code presses the keys and reads each box back, so nobody has to take Gemini's word for it."""
+        tools, wanted, name = self.agent.tools, given.get("slides"), given.get("title")
+        if tools.surface != "web" or not PRESENTATION.match(self.seen["url"]):
+            raise Refused(f"Only for a Google presentation that is open.\n{self.show(self.seen)}")
+        if not isinstance(wanted, list) or not 1 <= len(wanted) <= slides.MAX_SLIDES or not all(
+                isinstance(one, dict) and isinstance(one.get("slide"), int) and 1 <= one["slide"] <= 200 and
+                isinstance(one.get("texts") or [], list) and all(text is None or isinstance(text, str) and text.strip() for text in one.get("texts") or []) for one in wanted):
+            raise Refused(f"Give 1 to {slides.MAX_SLIDES} slides, each with its number and its texts. A text can't be empty; null leaves a box as it is.")
+        for text in [name or "", *(text for one in wanted for text in one.get("texts") or [] if text)]:
+            if never := v1.refusal({"action": "type", "text": text}):
+                self.end(False, never)
+                raise Refused(f"Not allowed: {never} The task has ended.")
+            if private.HIDDEN in text:
+                raise Refused("Not done: [hidden] stands for something that is kept from you. Don't write it.")
+        self.repeatable = False
+        page = slides.Slides(tools.chrome, self.check_stop, lambda x, y: tools.point_at(x, y))
+        found = []
+        for one in sorted(wanted, key=lambda one: one["slide"]):
+            number, texts = one["slide"], one.get("texts") or []
+            self.agent.show(text=f"Slide {number}: {next((text for text in texts if text), 'reading')[:40]}")
+            boxes = tools.in_chrome(page.go, number)["boxes"]
+            for place, text in enumerate(texts):
+                if text is None:
+                    self.not_right.pop((number, place), None)
+                    continue
+                where = f"box {place + 1} on slide {number}"
+                if place >= len(boxes):
+                    self.not_right[number, place] = f"{where}: the slide has only {len(boxes)} boxes"
+                    continue
+                old = slides.text_of(boxes[place])
+                if not slides.same(old, text):
+                    if old and not CHANGE.search(self.agent.request) and not any(slides.same(old, ours) for ours in self.agent.on_slides):
+                        if not v1.is_yes(self.agent.ask_person(f"Slide {number} already says {old[:80]}. Shall I replace that?")):
+                            raise Refused("The person does not want that text replaced. Call give_up, or leave it as it is.")
+                    self.acted += 1
+                    try:
+                        tools.in_chrome(page.write, boxes[place], text)
+                    except ToolError as error:
+                        self.not_right[number, place] = f"{where}: {error}"
+                        continue
+                    self.agent.on_slides.append(text)
+                self.not_right.pop((number, place), None)
+            now = [slides.text_of(box) for box in tools.in_chrome(page.read)["boxes"]]  # as it is, not as it was meant to be
+            found.append(f"Slide {number}: " + " | ".join(f"box {n}: {text or '(empty)'}" for n, text in enumerate(now, 1)))
+        if name:
+            tools.in_chrome(page.name, name)
+            self.acted += 1
+        self.seen = self.agent.look_settled(quick=True)
+        self.on_slides = "\n".join(found)
+        if self.not_right:
+            return "NOT all right yet:\n" + "\n".join(self.not_right.values()) + f"\n\nWhat the slides say now:\n{self.on_slides}"
+        if given.get("then_say") and self.agent.notes.empty():
+            self.evidence = self.on_slides[:200]
+            return self.end(True, str(given["then_say"]).strip())
+        return f"Done, and read back from the page:\n{self.on_slides}"
+
     def edit(self, items):
         """Keys and text for Google's editors. They save every change and can undo it, and nothing is sent from there by a key."""
         if self.agent.tools.surface != "web" or not EDITOR.match(self.seen["url"]):
-            raise Refused(f"Only for a presentation, document or spreadsheet that is open in Google's editor.\n{self.show(self.seen)}")
+            raise Refused(f"Only for a document or spreadsheet that is open in Google's editor.\n{self.show(self.seen)}")
+        if PRESENTATION.match(self.seen["url"]):
+            raise Refused("Use the slides tool in a presentation.")
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_KEYS or not all(
                 isinstance(item, dict) and len(item) == 1 and (item.get("key") in web.ALLOWED_KEYS or isinstance(item.get("text"), str) and item["text"]) for item in items):
             raise Refused(f"Give 1 to {MAX_KEYS} items, each with one key or one text. Keys: {', '.join(web.ALLOWED_KEYS)}.")
@@ -893,6 +972,11 @@ class Task:
 
     def finish(self, say, evidence):
         proof = v1.plain(evidence)
+        if self.not_right:
+            raise self.failed("Not accepted, because this is not right yet:\n" + "\n".join(self.not_right.values()), "I couldn't write everything on the slides. Please check them.")
+        if proof and proof in v1.plain(self.on_slides):
+            self.evidence = evidence
+            return self.end(True, say or "Done.")
         if self.acted:  # judge the screen as it is, not as it was
             last, self.seen = v1.screen_text(self.seen), self.agent.tools.look()
             if v1.screen_text(self.seen) != last or proof not in last:  # it is still changing, or the proof may be on its way
@@ -1200,6 +1284,7 @@ class AgentV2(v1.VoiceAgent):
         self.notes = queue.Queue()  # what the person said while a task was running
         self.screen_number = 0
         self.tasks, self.last_end, self.turn_open = 0, 0.0, False  # the conversation so far
+        self.on_slides = []  # what it wrote in presentations, which it may change without asking
         self.earlier = []  # the last requests and what came of them, for when Gemini has to start again
         self.notice, self.checked_plan = (lambda text: None), 0.0  # notice(text) tells the person something about their plan
         super().__init__(say, ask, tools=tools or Tools(), brain=brain or Antigravity(self.tool_call), log=log, settle=settle)
