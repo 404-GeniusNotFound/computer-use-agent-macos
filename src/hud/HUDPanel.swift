@@ -671,6 +671,7 @@ class BridgeIPCClient {
             "speech_engine": HUDConfigManager.shared.config.speechEngine,
             "source": "antigravity-hud",
             "visible": !WorkMode.behind,
+            "on_its_own": Autonomy.on,
             "typed": typed,  // or clicked, and not heard by the microphone
             "timestamp": Date().timeIntervalSince1970
         ]
@@ -770,6 +771,11 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
 
     var currentSpeechEngine: String = "apple_on_device"
 
+    /// The keys are held down: whatever was said counts, and a pause ends nothing.
+    var isHeld = false {
+        didSet { if oldValue && !isHeld { lastVoiceActivityTime = Date(); lastTextChange = Date() } }
+    }
+
     /// True after the agent has asked something, so that a one-word "yes" or "no" is accepted.
     var expectsAnswer = false
 
@@ -816,6 +822,9 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     func isValidDirective(transcript: String) -> Bool {
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        if wasHeld { return true }
+        // Three words are no noise, even when someone speaks softly or sits far away
+        if peakRMS >= 0.008 && trimmed.split(separator: " ").count >= 3 { return true }
         // Audio RMS energy gate: peak RMS must reach at least 0.025 to verify human vocalization vs ambient noise
         guard peakRMS >= SpeechRecognizerManager.minAudioRMSEnergyThreshold else {
             return false
@@ -848,30 +857,20 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         return Double(heard.filter(spoken.contains).count) >= Double(heard.count) * 0.8
     }
 
-    /// How long to wait in silence before sending: short when what was said is complete, and the usual pause when more may come.
+    /// How long to wait in silence before sending: never less than the person chose, except for "stop" and a greeting. More when the sentence clearly goes on.
     func pause(after transcript: String) -> TimeInterval {
         let usual = max(0.8, min(4.0, vadSilenceThreshold))
         let words = transcript.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-        guard let first = words.first, let last = words.last else { return usual }
+        guard let last = words.last else { return usual }
         if saysStop(transcript) || isWholeInOneWord(transcript) { return 0.5 }
-        if isShortCommand(transcript) { return min(0.8, usual) }
         let goesOn = ["and", "then", "to", "the", "a", "an", "on", "in", "for", "of", "with", "from", "at", "my", "or", "but", "so", "because", "um", "uh", "write", "say"].contains(last)
-        guard !goesOn, let end = transcript.trimmingCharacters(in: .whitespacesAndNewlines).last, ".?!".contains(end) else { return usual }
-        let asks = end == "?" || ["hi", "hello", "hey", "thank", "good", "how", "what", "who", "when", "where", "why", "which"].contains(first)
-        return min(asks && words.count >= 2 ? 0.8 : 1.2, usual)
+        return goesOn ? usual + 1 : usual
     }
 
     /// Whether to send now. The sound decides, because the text of the open model comes a moment later. In a noisy room, where it is never quiet, the text does.
     func isTimeToSend(_ transcript: String, silentFor silent: TimeInterval, unchangedFor unchanged: TimeInterval) -> Bool {
         let wait = pause(after: transcript)
-        return silent >= wait && unchanged >= 0.35 || unchanged >= wait * 1.5
-    }
-
-    /// "Open Notes", "scroll down": complete as they are, so there is no need to wait for more.
-    func isShortCommand(_ transcript: String) -> Bool {
-        let words = transcript.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-        return (2...4).contains(words.count) && ["open", "launch", "scroll", "go", "press", "click"].contains(words[0])
-            && !["and", "then", "to", "the", "on", "in", "for"].contains(words[words.count - 1])
+        return silent >= wait && unchanged >= min(wait, 1) || unchanged >= (wait < 1 ? 1.5 : max(5, wait * 2.5))  // the text can stand still while someone speaks
     }
 
     // Allows tests to verify sanity gate logic with controlled peak RMS
@@ -879,8 +878,11 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         self.peakRMS = rms
     }
 
+    private var wasHeld = false
+
     func startRecording() throws {
         guard !isRecording else { return }
+        wasHeld = false
         latestTranscript = ""
         latestRMS = 0.0
         peakRMS = 0.0
@@ -991,10 +993,12 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
     func finish(_ completion: @escaping (String) -> Void) {
         let soFar = latestTranscript
         guard usingOpenModel else {
+            wasHeld = isHeld
             stopRecording()
             return completion(soFar)
         }
         guard isRecording else { return }  // already finishing: Return and a pause can come together
+        wasHeld = isHeld
         stopMicrophone()
         OpenEars.shared.end { completion($0 ?? soFar) }
     }
@@ -1008,6 +1012,7 @@ class SpeechRecognizerManager: NSObject, SFSpeechRecognizerDelegate {
         guard silenceTimer == nil else { return }
         silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
             guard let self = self else { return timer.invalidate() }
+            if self.isHeld { return }
             let now = Date(), said = self.latestTranscript
             guard self.isTimeToSend(said, silentFor: now.timeIntervalSince(self.lastVoiceActivityTime), unchangedFor: now.timeIntervalSince(self.lastTextChange)),
                   self.isValidDirective(transcript: said) else { return }  // noise and stray syllables are not sent
@@ -1229,6 +1234,8 @@ class GlobalHotkeyManager {
     static let shared = GlobalHotkeyManager()
 
     var onOptionSpacePressed: (() -> Void)?
+    var onOptionSpaceReleased: (() -> Void)?
+    private var spaceHeld = false
     var onEscapePressed: (() -> Void)?
     var onReturnPressed: (() -> Void)?
 
@@ -1239,7 +1246,7 @@ class GlobalHotkeyManager {
     private var globalMonitor: Any?
 
     func registerHotkeys() {
-        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let kinds = [kEventHotKeyPressed, kEventHotKeyReleased].map { EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0)) }
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
 
         InstallEventHandler(GetApplicationEventTarget(), { (_, event, userData) -> OSStatus in
@@ -1247,16 +1254,17 @@ class GlobalHotkeyManager {
             let manager = Unmanaged<GlobalHotkeyManager>.fromOpaque(userData).takeUnretainedValue()
             var hkID = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hkID)
+            let released = GetEventKind(event) == UInt32(kEventHotKeyReleased)
 
             DispatchQueue.main.async {
                 if hkID.id == 4 {
-                    manager.onOptionSpacePressed?()
-                } else if hkID.id == 2 {
+                    if released { manager.onOptionSpaceReleased?() } else { manager.onOptionSpacePressed?() }
+                } else if hkID.id == 2 && !released {
                     manager.onEscapePressed?()
                 }
             }
             return noErr
-        }, 1, &eventType, selfPtr, nil)
+        }, kinds.count, kinds, selfPtr, nil)
 
         registerChosenShortcut()
         NotificationCenter.default.addObserver(forName: HUDConfigManager.configDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1264,7 +1272,23 @@ class GlobalHotkeyManager {
         }
 
         // NSEvent local backup monitor
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            if event.keyCode == 49, let bar = event.window as? CommandPanel, let self = self {  // the space bar, held in the empty bar
+                if event.type == .keyUp && self.spaceHeld {
+                    self.spaceHeld = false
+                    self.onOptionSpaceReleased?()
+                    return nil
+                }
+                if event.type == .keyDown && event.isARepeat {
+                    if !self.spaceHeld && bar.isEmptyButForSpaces {
+                        self.spaceHeld = true
+                        bar.emptyField()
+                        self.onOptionSpacePressed?()
+                    }
+                    if self.spaceHeld { return nil }
+                }
+            }
+            if event.type == .keyUp { return event }
             if event.window is CommandPanel && [36, 53].contains(event.keyCode) { return event }  // it has a text field, which needs both
             if event.keyCode == 53 { // Esc
                 self?.onEscapePressed?()
@@ -2023,6 +2047,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Integrate Menu Bar Status Item
         HUDStatusItem.shared.setup(panel: panel, onTriggerVoice: { [weak self] in self?.speakOrSend() })
         HUDStatusItem.shared.onShowPanel = { [weak self] in self?.commandPanel.open() }
+        HUDStatusItem.shared.onNewConversation = { [weak self] in
+            BridgeIPCClient.shared.request("/api/new-conversation", method: "POST") { answer in
+                let done = answer["ok"] as? Bool == true
+                DispatchQueue.main.async { self?.commandPanel.show(answer: done ? "Okay, we start fresh." : "I'm still working. Stop the task first.") }
+            }
+        }
         HUDStatusItem.shared.onPlan = { [weak self] in self?.showPlan() }
         HUDStatusItem.shared.onSwitchAccount = { [weak self] in self?.offerToSwitchAccount() }
         SecondLook.onRefused = { [weak self] text in
@@ -2192,6 +2222,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         send(text)
     }
 
+    private var pressedAt: Date?
+    private static let holdSeconds = 0.5
+
     /// The microphone button: start listening, or send what was said so far.
     private func speakOrSend() {
         if case .listening = panel.currentState { return finishVoiceRecognition() }
@@ -2212,7 +2245,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupHotkeys() {
-        GlobalHotkeyManager.shared.onOptionSpacePressed = { [weak self] in self?.speakOrSend() }
+        // Tapped, it listens until there is a pause. Held, it listens until the keys are let go.
+        GlobalHotkeyManager.shared.onOptionSpacePressed = { [weak self] in
+            guard let self = self else { return }
+            if case .listening = self.panel.currentState {} else {
+                self.pressedAt = Date()
+                SpeechRecognizerManager.shared.isHeld = true
+            }
+            self.speakOrSend()
+        }
+        GlobalHotkeyManager.shared.onOptionSpaceReleased = { [weak self] in
+            guard let self = self, let since = self.pressedAt else { return }
+            self.pressedAt = nil
+            guard Date().timeIntervalSince(since) >= Self.holdSeconds, case .listening = self.panel.currentState else {
+                SpeechRecognizerManager.shared.isHeld = false
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {  // the end of the last word
+                if case .listening = self.panel.currentState { self.finishVoiceRecognition() }
+                SpeechRecognizerManager.shared.isHeld = false
+            }
+        }
 
         GlobalHotkeyManager.shared.onEscapePressed = { [weak self] in
             guard let self = self else { return }
@@ -2394,6 +2447,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Prevent spurious low-energy ambient noise (< 0.025 RMS) or single phantom syllables from submission
         guard SpeechRecognizerManager.shared.isValidDirective(transcript: trimmed) else {
             print("[HUD] Dropping transcript failing sanity gate (peakRMS=\(SpeechRecognizerManager.shared.peakRMS))")
+            commandPanel.show(answer: "I only heard \"\(trimmed)\". Please say it again.")
             panel.dismissUnlessWorking()
             return
         }
@@ -2617,8 +2671,6 @@ func runSelfTests() -> Int32 {
     assert(!speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: Single phantom syllable must be rejected even with high RMS")
     assert(speechManager.isValidDirective(transcript: "Open terminal"), "FAIL: Valid directive must pass sanity gate")
     assert(speechManager.isValidDirective(transcript: "Stop."), "FAIL: Stop must pass although it is one word")
-    assert(speechManager.isShortCommand("Open Notes."), "FAIL: a short command must not wait for the full pause")
-    assert(!speechManager.isShortCommand("Open Notes and"), "FAIL: an unfinished sentence must wait")
     assert(!speechManager.saysStop("Stop at the second shop"), "FAIL: a longer sentence is not a plain stop")
     print("✓ Test 5: SFSpeechRecognizer & AudioEngine Configuration PASSED")
 
@@ -2718,7 +2770,7 @@ func runSelfTests() -> Int32 {
     assert(vc.visualEffectView.layer?.borderWidth == 0.5, "FAIL: SettingsPopover visualEffectView hairline border must be 0.5pt")
 
     // Control Center Frosted Capsule Cards Invariants
-    let cards = [vc.hotkeyCard, vc.voiceCard, vc.modeCard, vc.vadCard, vc.chimeCard, vc.speechEngineCard, vc.keychainCard]
+    let cards = [vc.permissionCard, vc.hotkeyCard, vc.voiceCard, vc.modeCard, vc.vadCard, vc.chimeCard, vc.speechEngineCard, vc.keychainCard]
     for card in cards {
         assert(card != nil, "FAIL: ControlCenterCardView missing")
         assert(card?.layer?.cornerRadius == 14.0, "FAIL: Card cornerRadius must be 14.0")
@@ -2961,10 +3013,14 @@ func runSelfTests() -> Int32 {
     speechManager.setSimulatedPeakRMS(0.2)
     speechManager.vadSilenceThreshold = 2.0
     assert(speechManager.isValidDirective(transcript: "Hi.") && !speechManager.isValidDirective(transcript: "Antigravity"), "FAIL: a greeting is a request, a stray word is not")
-    assert(speechManager.pause(after: "Hi.") == 0.5 && speechManager.pause(after: "How are you?") == 0.8 && speechManager.pause(after: "Write a note about the trip.") == 1.2, "FAIL: what is complete must be sent soon")
-    assert(speechManager.pause(after: "Open Notes and write.") == 2.0 && speechManager.pause(after: "Find me a train from Mysuru to") == 2.0, "FAIL: what goes on must not be cut off")
-    assert(speechManager.isTimeToSend("Hi.", silentFor: 0.5, unchangedFor: 0.4) && !speechManager.isTimeToSend("Hi.", silentFor: 0.2, unchangedFor: 0.4), "FAIL: it must wait until it is quiet")
-    assert(speechManager.isTimeToSend("Hi.", silentFor: 0, unchangedFor: 0.8), "FAIL: noise must not keep it waiting for ever")
+    assert(speechManager.pause(after: "Hi.") == 0.5 && speechManager.pause(after: "How are you?") == 2.0 && speechManager.pause(after: "Write a note about the trip.") == 2.0, "FAIL: it must wait as long as was chosen")
+    assert(speechManager.pause(after: "Open Notes and write.") == 3.0 && speechManager.pause(after: "Find me a train from Mysuru to") == 3.0, "FAIL: what goes on must not be cut off")
+    assert(speechManager.isTimeToSend("Hi.", silentFor: 0.5, unchangedFor: 0.5) && !speechManager.isTimeToSend("Hi.", silentFor: 0.2, unchangedFor: 0.4), "FAIL: it must wait until it is quiet")
+    assert(speechManager.isTimeToSend("Find a hotel in Mumbai.", silentFor: 0, unchangedFor: 5.1), "FAIL: noise must not keep it waiting for ever")
+    assert(!speechManager.isTimeToSend("My budget is around five thousand.", silentFor: 0.08, unchangedFor: 3.1), "FAIL: it must not send while someone is speaking")
+    speechManager.setSimulatedPeakRMS(0.01)
+    assert(speechManager.isValidDirective(transcript: "open my mail") && !speechManager.isValidDirective(transcript: "the"), "FAIL: soft speech is speech")
+    speechManager.setSimulatedPeakRMS(0.2)
     assert(SpeechRecognizerManager.isEcho("What can I do for you?", of: "Hi! What can I do for you?") && !SpeechRecognizerManager.isEcho("Open Notes for me", of: "Hi! What can I do for you?"), "FAIL: its own voice is not a request")
     print("✓ Test 16: When to send PASSED")
 

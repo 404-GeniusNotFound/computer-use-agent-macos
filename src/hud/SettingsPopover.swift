@@ -153,6 +153,9 @@ final class SettingsViewController: NSViewController {
     var modeSegmentedControl: NSSegmentedControl!
     var modeDescriptionLabel: NSTextField!
 
+    var permissionCard: ControlCenterCardView!
+    var permissionControl: NSSegmentedControl!
+
     // Section 5: Hotkey Card
     var hotkeyCard: ControlCenterCardView!
     var hotkeyPopUp: NSPopUpButton!
@@ -313,7 +316,7 @@ final class SettingsViewController: NSViewController {
         let vadIcon = CircularIconWellView(symbolName: "timer", frame: NSRect(x: 14, y: 13, width: 32, height: 32))
         vadCard.addSubview(vadIcon)
 
-        vadHeaderLabel = makeLabel(text: "Silence Threshold", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
+        vadHeaderLabel = makeLabel(text: "Wait Before Sending", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
         vadHeaderLabel.frame = NSRect(x: 54, y: 20, width: 170, height: 18)
         vadCard.addSubview(vadHeaderLabel)
 
@@ -385,12 +388,30 @@ final class SettingsViewController: NSViewController {
         modeCard.addSubview(modeDescriptionLabel)
         documentView.addSubview(modeCard)
 
+        // --- WHEN IT ASKS ---
+        permissionCard = ControlCenterCardView(frame: NSRect(x: cardX, y: 398, width: cardWidth, height: 126))
+        permissionCard.addSubview(CircularIconWellView(symbolName: "hand.raised.fill", frame: NSRect(x: 14, y: 13, width: 32, height: 32)))
+        let permissionTitle = makeLabel(text: "Before a Risky Step", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
+        permissionTitle.frame = NSRect(x: 54, y: 20, width: 276, height: 18)
+        permissionCard.addSubview(permissionTitle)
+        permissionControl = NSSegmentedControl(labels: ["Ask Me First", "Work on Its Own"], trackingMode: .selectOne, target: self, action: #selector(permissionChanged(_:)))
+        permissionControl.frame = NSRect(x: 14, y: 55, width: 316, height: 26)
+        permissionControl.segmentStyle = .texturedRounded
+        permissionControl.setAccessibilityLabel("Before a risky step")
+        permissionCard.addSubview(permissionControl)
+        let permissionNote = NSTextField(wrappingLabelWithString: "On its own, it still asks before it pays, deletes for good, or sends something you didn't ask for.")
+        permissionNote.font = .systemFont(ofSize: 10)
+        permissionNote.textColor = NSColor(white: 1.0, alpha: 0.60)
+        permissionNote.frame = NSRect(x: 14, y: 87, width: 316, height: 30)
+        permissionCard.addSubview(permissionNote)
+        documentView.addSubview(permissionCard)
+
         // --- SECTION 5: TRIGGER HOTKEY CARD ---
         hotkeyCard = ControlCenterCardView(frame: NSRect(x: cardX, y: 508, width: cardWidth, height: 94))
         let hotkeyIcon = CircularIconWellView(symbolName: "keyboard", frame: NSRect(x: 14, y: 13, width: 32, height: 32))
         hotkeyCard.addSubview(hotkeyIcon)
 
-        let hotkeyTitle = makeLabel(text: "Hotkey", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
+        let hotkeyTitle = makeLabel(text: "Shortcut for Speaking", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
         hotkeyTitle.frame = NSRect(x: 54, y: 20, width: 276, height: 18)
         hotkeyCard.addSubview(hotkeyTitle)
 
@@ -411,6 +432,11 @@ final class SettingsViewController: NSViewController {
         hotkeyPopUp.action = #selector(hotkeyChanged(_:))
         hotkeyPopUp.setAccessibilityLabel("Trigger Hotkey Selector")
         hotkeyCard.addSubview(hotkeyPopUp)
+        let hotkeyNote = NSTextField(wrappingLabelWithString: "Hold the keys while you speak, and let go to send. Or tap them once, and it sends after your pause. In the empty bar, holding the space bar works too.")
+        hotkeyNote.font = .systemFont(ofSize: 10)
+        hotkeyNote.textColor = NSColor(white: 1.0, alpha: 0.60)
+        hotkeyNote.frame = NSRect(x: 14, y: 87, width: 316, height: 42)
+        hotkeyCard.addSubview(hotkeyNote)
         documentView.addSubview(hotkeyCard)
 
         // --- SECTION 6: ACOUSTIC FEEDBACK (CHIME) CARD ---
@@ -608,6 +634,7 @@ final class SettingsViewController: NSViewController {
         // 5. Mode
         let isConversational = config.mode == "conversational"
         modeSegmentedControl.selectedSegment = isConversational ? 1 : 0
+        permissionControl.selectedSegment = Autonomy.on ? 1 : 0
 
         // 6. VAD Silence Threshold
         let vad = max(0.8, min(4.0, config.vadSilenceThreshold))
@@ -677,6 +704,9 @@ final class SettingsViewController: NSViewController {
         headerView.frame = NSRect(x: cardX, y: currentY, width: cardWidth, height: 22.0)
         currentY += 22.0 + cardGap
 
+        permissionCard.frame = NSRect(x: cardX, y: currentY, width: cardWidth, height: 126)
+        currentY += 126 + cardGap
+
         // 1. Speech Engine Card
         let engineH: CGFloat = 94.0
         speechEngineCard.frame = NSRect(x: cardX, y: currentY, width: cardWidth, height: engineH)
@@ -698,7 +728,7 @@ final class SettingsViewController: NSViewController {
         currentY += modeH + cardGap
 
         // 5. Hotkey Card
-        let hotkeyH: CGFloat = 94.0
+        let hotkeyH: CGFloat = 138.0
         hotkeyCard.frame = NSRect(x: cardX, y: currentY, width: cardWidth, height: hotkeyH)
         currentY += hotkeyH + cardGap
 
@@ -853,6 +883,8 @@ final class SettingsViewController: NSViewController {
             }
         }
     }
+
+    @objc private func permissionChanged(_ sender: NSSegmentedControl) { Autonomy.on = sender.selectedSegment == 1 }
 
     @objc private func modeChanged(_ sender: NSSegmentedControl) {
         let isConversational = sender.selectedSegment == 1

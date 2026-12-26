@@ -17,6 +17,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     public weak var panel: HUDPanel?
     var onTriggerVoice: (() -> Void)?
     var onShowPanel: (() -> Void)?
+    var onNewConversation: (() -> Void)?
     var onHidePanel: (() -> Void)?
     var panelIsOpen: (() -> Bool)?
     var onPlan: (() -> Void)?
@@ -125,6 +126,17 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
             item.state = on ? .on : .off
             menu.addItem(item)
         }
+        menu.addItem(NSMenuItem.separator())
+        for (title, act, on) in [("Ask Me Before Risky Steps", #selector(menuAskFirst), !Autonomy.on), ("Work on Its Own", #selector(menuOnItsOwn), Autonomy.on)] {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = self
+            item.state = on ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(NSMenuItem.separator())
+        let fresh = NSMenuItem(title: "New Conversation", action: #selector(menuNewConversation), keyEquivalent: "")
+        fresh.target = self
+        menu.addItem(fresh)
         if WorkMode.behind {
             let item = NSMenuItem(title: "Show What It's Doing", action: #selector(menuShowWork), keyEquivalent: "")
             item.target = self
@@ -237,6 +249,9 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         WorkMode.behind = false
         WorkWindow.shared.orderOut(nil)
     }
+    @objc private func menuAskFirst() { Autonomy.on = false }
+    @objc private func menuOnItsOwn() { Autonomy.on = true }
+    @objc private func menuNewConversation() { onNewConversation?() }
     @objc private func menuShowWork() { WorkWindow.shared.open() }
 
     @objc private func menuQuit() {

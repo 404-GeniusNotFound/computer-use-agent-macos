@@ -249,6 +249,13 @@ final class CommandPanel: NSPanel, NSTextFieldDelegate {
         refresh()
     }
 
+    var isEmptyButForSpaces: Bool { (field.currentEditor()?.string ?? field.stringValue).allSatisfy { $0 == " " } }
+
+    func emptyField() {
+        field.currentEditor()?.string = ""
+        field.stringValue = ""
+    }
+
     /// Show it and let the person type at once.
     func open() {
         mayTakeKeyboard = true

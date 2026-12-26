@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
+os.environ.setdefault("MAC_AGENT_OWN_CHROME", "0")  # a Chrome for tests, and not the one that someone is signed in to
 os.environ["MAC_AGENT_LEARNED"] = os.path.join(tempfile.mkdtemp(), "learned.json")  # not what it has really learned here
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))

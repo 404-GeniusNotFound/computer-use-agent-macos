@@ -1143,6 +1143,18 @@ class ChromeBridgeDaemon:
                     self.voice_agent.work_in_front("visible=1" in full_path)
                 self._send_http_response(sock, 200, "OK", {"ok": True})
                 return
+            if method == "POST" and path == "/api/on-its-own":
+                if hasattr(self.voice_agent, "on_its_own"):
+                    self.voice_agent.on_its_own = "on=1" in full_path
+                self._send_http_response(sock, 200, "OK", {"ok": True})
+                return
+            if method == "POST" and path == "/api/new-conversation":
+                agent = self.voice_agent
+                ok = agent is None or not agent.busy()
+                if ok and hasattr(agent, "new_conversation"):
+                    agent.new_conversation()
+                self._send_http_response(sock, 200, "OK", {"ok": ok})
+                return
             # Second look reads the apps that the person ticked in the menu, and is off without any
             if method == "POST" and path == "/api/second-look":
                 asked = parse_qs(full_path.partition("?")[2])
@@ -1952,6 +1964,8 @@ class ChromeBridgeDaemon:
                 threading.Thread(target=getattr(agent, "warm", agent.brain.start), daemon=True).start()  # warm Gemini up for the first task
         if "visible" in payload and hasattr(self.voice_agent, "work_in_front") and not self.voice_agent.busy():
             self.voice_agent.work_in_front(bool(payload["visible"]))
+        if "on_its_own" in payload and hasattr(self.voice_agent, "on_its_own"):
+            self.voice_agent.on_its_own = payload["on_its_own"] is True
         if needs_gemini and not self.voice_agent.brain.available():
             return None
         return self.voice_agent

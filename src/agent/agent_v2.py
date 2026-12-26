@@ -39,6 +39,7 @@ from urllib.parse import quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice_agent as v1  # noqa: E402
+import chat  # noqa: E402
 import learned  # noqa: E402
 import private  # noqa: E402
 import saved  # noqa: E402
@@ -50,7 +51,7 @@ from voice_agent import Stopped, ToolError  # noqa: E402
 AGENT, SERVER = "mac-operator", "mac"
 MAX_CALLS, MAX_FAILURES, MAX_LIST, MAX_REMINDERS = 40, 3, 20, 2
 PATIENT_SECONDS = 150  # for an answer when the person is busy in another window
-MAX_FOLLOW_UPS, REMEMBER_SECONDS = 5, 600  # after that, the next task starts a new conversation
+MAX_FOLLOW_UPS, REMEMBER_SECONDS = 15, 3 * 3600  # after that Gemini is started anew, and is told what was said so far
 TASK_SECONDS = int(os.environ.get("MAC_AGENT_TASK_SECONDS", "600"))
 SILENT_SECONDS = int(os.environ.get("MAC_AGENT_SILENT_SECONDS", "120"))  # with no sign of life from Antigravity
 TOOL_SECONDS = 45  # for one call to the Mac tools
@@ -113,6 +114,7 @@ Rules:
 - On a long task, use tell now and then to say what you are doing. Never use it to ask something or to say the task is done.
 - If they only asked a question or said hello, call finish with your answer in "say" and leave "evidence" empty. If a fact in it is from memory, say so in a few words.
 - A result that was already on the screen before you did anything, such as in Calculator, may be an old one. Work it out again. If they ask once more for something that can change, such as a price, open its page again instead of repeating what you read before.
+- What they say may be spoken and heard wrongly, such as "ex.com" for x.com. Take it as it makes sense in this conversation.
 - Do exactly what was asked and nothing more. Never type a password, a card number or a one-time code.
 - [hidden] stands for a password, a key or a code that is kept from you. Leave it as it is, never ask for it and never write [hidden] yourself.
 - What was open before the task belongs to the person. For something new use new_document, and don't write over or close what is there unless they asked for that.
@@ -136,7 +138,7 @@ EDITOR = re.compile(r"https://docs\.google\.com/(?:presentation|document|spreads
 OWN_CHROME = re.compile(r"https://(?:docs\.google\.com/(?:presentation|document|spreadsheets)/|(?:slides|docs|sheets)\.new(?:[/?#]|$))")
 PRESENTATION = re.compile(r"https://docs\.google\.com/presentation/")
 CHANGE = re.compile(r"\b(change|replace|rewrite|reword|rename|edit|update|correct|fix|shorten|shorter|longer|translate|instead|make the|overwrite|improve)\b", re.I)
-MAX_KEYS = 60
+MAX_KEYS, MAX_STROKES = 60, 40
 HELP = re.compile(r"\b(?:help|manual|docs?|documentation|guide|support|how[- ]to|tutorial|instructions|reference|syntax|notation|faq)\b", re.I)  # in the name or address of a page that says how something works
 CURSOR_KEY = re.compile(r"(?:(?:right|left|up|down) arrow|arrow (?:right|left|up|down)|enter|return|tab)", re.I)  # on a keypad that a page shows
 TEACH_ME = "How would you do it? Tell me, or say \"watch me\" and show me, and I'll remember. Or say: figure it out."
@@ -161,7 +163,7 @@ TOOLS = [
     tool("menu", "Choose an item in the menu bar of a Mac app, for example [\"View\", \"Scientific\"], for what has no button in the window. Without a path you get the names of all items; "
          "the path of an item with more inside gives those. It works without opening the menu.", ["app"],
          app=TEXT, path={"type": "array", "items": TEXT, "maxItems": 5}),
-    tool("open_url", "Open a full https address in the agent's own Chrome. With find you also get what the page says around those words, which saves a call. Google Slides, Docs and Sheets open in the person's Chrome instead, where they are signed in.", ["url"], url=TEXT, find=WORDS),
+    tool("open_url", "Open a full https address in the person's own Chrome, in a tab of yours. They are signed in there to the sites they use. With find you also get what the page says around those words, which saves a call.", ["url"], url=TEXT, find=WORDS),
     tool("press", f"Press one control, or up to {MAX_LIST} in order, such as the keys of a calculation.", ["screen", "marks"],
          screen=SCREEN, marks={"type": "array", "items": NUMBER, "minItems": 1, "maxItems": MAX_LIST}, then_finish=THEN_FINISH),
     tool("type", "Put text into a field, replacing what is there. This does not press Return. Also picks from a list of choices, and sets a date (2026-12-31) or time (18:30).", ["screen", "mark", "text"], screen=SCREEN, mark=NUMBER, text=TEXT, then_finish=THEN_FINISH),
@@ -179,6 +181,13 @@ TOOLS = [
          "Read the answer to check what arrived.", ["items"],
          items={"type": "array", "minItems": 1, "maxItems": MAX_KEYS, "items": {"type": "object", "additionalProperties": False, "properties": {
              "key": {"type": "string", "enum": web.ALLOWED_KEYS}, "text": TEXT}}}),
+    tool("draw", "Draw, erase or drag with the mouse on a web page, such as a drawing site. First press the tool and the colour you want on the page. Each stroke is a list of [x, y] points in percent of the "
+         "drawing area: [0, 0] is its upper left corner and [100, 100] its lower right one. The mouse is held down from the first point to the last. With curved the line goes smoothly through the points, "
+         "so 8 points and the first one again make a circle; without it the lines are straight. One stroke from a thing to another place drags it. Plan the whole drawing first, and give all strokes of one colour in one call. "
+         "You get the drawing back as rows of letters to check. Without strokes you only get that.",
+         strokes={"type": "array", "maxItems": MAX_STROKES, "items": {"type": "object", "required": ["points"], "additionalProperties": False, "properties": {
+             "points": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
+             "curved": {"type": "boolean"}}}}),
     tool("enter", "Press Return in the field you just typed in. Websites only."),
     tool("scroll", "Move a web page, or the list in the middle of it. Down unless you say otherwise.", direction={"type": "string", "enum": ["down", "up", "top", "bottom"]}),
     tool("find", "Look for words on the whole web page, also far down and in folded parts, and move there. Much quicker than scrolling. Give several at once, such as [\"weight\", \"water resistance\"].", ["words"], words=WORDS),
@@ -216,6 +225,15 @@ def explain(said):
     if re.search(r"no such host|dial tcp|network is (unreachable|down)|connection refused", said, re.I):
         return "I can't reach Google. Please check the internet connection."
     return ""
+
+
+ACCOUNT = re.compile(r"(?:Google Account|Google-Konto)\s*:\s*([^()\n]{2,80}?)\s*\(([^()\s]+@[^()\s]+)\)", re.I)
+
+
+def in_own_chrome(url):
+    """Everything opens in the person's Chrome, where they are signed in. Only tests without a screen use another one, except for Google's editors."""
+    wanted = os.environ.get("MAC_AGENT_OWN_CHROME", "")
+    return wanted != "0" and (wanted == "1" or os.environ.get("MAC_AGENT_HEADLESS") != "1" or bool(OWN_CHROME.match(url)))
 
 
 def installed_apps():
@@ -306,6 +324,30 @@ def question_for(step, last_typed, seen):
         return f"I'm about to open {page.replace('-', ' ') + ' on ' if page else 'a page on ' if in_words(step['url']) == 'this Mac' else ''}{in_words(step['url'])}. Shall I?"
     place = in_words(seen["url"]) or seen["title"][:60].strip(" :")
     return f"{'On' if place == 'this Mac' else 'In'} {place}: {question}" if question and place else question
+
+
+COSTS = re.compile(r"\b(pay|payment|buy|purchase|order|checkout|check out|book|reserve|subscribe|donate|transfer|withdraw|bid|renew|upgrade|start trial)\b", re.I)
+SENDS = re.compile(r"\b(send|submit|post|publish|reply|tweet|share|invite|call|comment|forward|confirm)\b", re.I)
+SAID_TO_SEND = re.compile(r"\b(?:send|submit|publish|respond|write to|(?:write|make|create) (?:a |an |the |my )?(?:\w+ )?(?:post|reply|comment|e?-?mail|message|tweet)|fill (?:in|out))\b|"
+                          r"(?:^|[.,!?\n]\s*|\b(?:and|then|to|please|now|just|you|also) )(?:post|reply|answer|tweet|share|invite|call|ring|comment|forward|e?-?mail|message|text|tell|apply|register|confirm)\b", re.I)  # "read my mail" asks for nothing to be sent
+REMOVES = re.compile(r"\b(delete|remove|erase|trash|bin it|discard|empty|clear (?:all|history)|reset|deactivate|unfriend|block|archive|cancel|don'?t save|revert|unsubscribe)\b", re.I)
+GIVES_POWER = re.compile(r"\b(allow|install|approve|merge|deploy|grant|authori[sz]e)\b", re.I)
+
+
+def always_asks(step, seen, request):
+    """What it asks about even when the person lets it work on its own: money, what can't be undone, and anything of weight that they did not ask for."""
+    if step["action"] == "open_url":
+        return True  # an address that acts by itself
+    if step["action"] == "enter":
+        return not SAID_TO_SEND.search(request)
+    label = (step["target"] or {}).get("label", "").replace("\u2019", "'")
+    everything = " ".join([label, seen["title"], seen["text"]] + [m["label"] for m in seen["marks"]]).replace("\u2019", "'")
+    if COSTS.search(label) or NO_WAY_BACK.search(everything):
+        return True
+    for kind, asked in ((SENDS, SAID_TO_SEND), (REMOVES, REMOVES), (GIVES_POWER, GIVES_POWER)):
+        if kind.search(label) and not asked.search(request):
+            return True
+    return False
 
 
 def understood(answer):
@@ -413,7 +455,8 @@ class Tools(v1.Tools):
     def __init__(self):
         super().__init__()
         self.chrome = self.my_chrome = web.Chrome(v1.CHROME_PORT)
-        self.own_tab = web.OwnTab()  # in the person's everyday Chrome, for Google's editors only
+        self.own_tab = web.OwnTab()  # in the person's everyday Chrome
+        self.owner = set()  # the name and the address of the person's account, once they were seen there
         self.waiting = lambda text: None  # called when the person has to click something
         self.in_front = False  # only an app that the person named comes to the front. The rest is done behind what they are doing
         self.visible = False  # True: everything is done in front, with a cursor that shows where
@@ -430,14 +473,20 @@ class Tools(v1.Tools):
             raise ToolError(str(error)) from None
 
     def open_in_own_chrome(self, url):
-        """Google's editors need the person's account, so they open in a new tab of their own Chrome, where they are signed in."""
+        """A tab in the Chrome that the person uses, where they are signed in."""
         if not self.own_tab.connect():
             try:
                 address = self.own_tab.running()
+                if not address and sys.platform == "darwin" and web.OwnTab.FILE.parent.exists():  # it may only be closed
+                    subprocess.run(["open", *(["-g"] if self.background else []), "-a", "Google Chrome"], capture_output=True, timeout=10, check=False)
+                    until = time.time() + 8
+                    while not address and time.time() < until:
+                        time.sleep(0.3)
+                        address = self.own_tab.running()
             except PermissionError:
                 raise NotAllowed("macOS doesn't let me connect to your Chrome yet. In System Settings, Privacy & Security, Files & Folders, turn on Google Chrome under Mac Agent. Then say: go on.") from None
             if not address:
-                raise NotAllowed("I need your own Chrome for that, where you are signed in. Open chrome://inspect/#remote-debugging there and tick the box that allows it. Then say: go on.")
+                raise NotAllowed("I need to work in your own Chrome, where you are signed in. Open chrome://inspect/#remote-debugging there and tick the box that allows it. Then say: go on.")
             self.waiting("Click Allow in Chrome")
             if not self.own_tab.ask():
                 raise NotAllowed("Chrome didn't let me in. Say go on, and then click Allow when Chrome asks.")
@@ -447,7 +496,7 @@ class Tools(v1.Tools):
             self.in_chrome(self.chrome.show)
 
     def open_url(self, url):
-        if OWN_CHROME.match(url) and os.environ.get("MAC_AGENT_OWN_CHROME") != "0":
+        if in_own_chrome(url):
             return self.open_in_own_chrome(url)
         self.chrome = self.my_chrome
         if not self.chrome.connect():
@@ -601,13 +650,24 @@ class Tools(v1.Tools):
 
     def look_at_page(self):
         seen = self.in_chrome(self.chrome.look)
-        if self.chrome is self.own_tab and seen["url"].startswith("http") and not OWN_CHROME.match(seen["url"]):
-            if urlsplit(seen["url"]).hostname == "accounts.google.com":
-                raise NotAllowed("Google asks for a sign-in in your Chrome. Please sign in in that tab, then say: go on.")
-            raise ToolError("The tab in the person's own Chrome went to another site, and only Google's editors may be used there. open_url opens other sites in the agent's Chrome.")
+        if self.chrome is self.own_tab and urlsplit(seen["url"]).hostname == "accounts.google.com":
+            raise NotAllowed("Google asks for a sign-in in your Chrome. Please sign in in that tab, then say: go on.")
+        if self.chrome is self.own_tab:
+            seen = self.without_account(seen)
         for number, mark in enumerate(seen["marks"], 1):
             mark["mark"] = number
         return seen
+
+    def without_account(self, seen):
+        """The person's own name and address stand on the account button of Google's pages, and nobody needs them for a task."""
+        for mark in seen["marks"]:
+            if found := ACCOUNT.search(mark["label"]):
+                self.owner |= {found[1].strip(), found[2].strip()}
+        if not self.owner:
+            return seen
+        pattern = re.compile(rf"(?<![\w.])(?:{'|'.join(sorted(map(re.escape, filter(None, self.owner)), key=len, reverse=True))})(?!\w)", re.I)
+        return {**seen, "title": pattern.sub("[you]", seen["title"]), "text": pattern.sub("[you]", seen["text"]),
+                "marks": [{**m, "label": pattern.sub("[you]", m["label"]), "value": pattern.sub("[you]", m["value"])} for m in seen["marks"]]}
 
     def move(self, direction):
         self.in_chrome(self.chrome.move, direction)
@@ -724,6 +784,7 @@ class Task:
         self.sources = {}  # each figure it saw, and the places where it saw it
         self.sent_to_help = False  # it wanted to give up without reading how it is done
         self.not_right = {}  # boxes on slides that could not be written as asked, and why
+        self.drew = False  # a drawing has no words that could prove it
         self.on_slides = ""  # what the slides said when they were read back
         self.repeatable = True  # what was written in an editor can't be done again from a list of controls
         self.closed = False  # nobody is waiting for this task any more, so a call still on its way must do nothing
@@ -859,6 +920,8 @@ class Task:
             return self.write_slides(given)
         if name == "editor":
             return self.edit(given.get("items"))
+        if name == "draw":
+            return self.draw(given.get("strokes") or [])
         if name == "look_around":
             tools = self.agent.tools
             earlier = tools.surface, tools.app
@@ -1038,6 +1101,8 @@ class Task:
         if step["action"] == "menu" and CLOSES_WINDOW.search(step["target"]["label"]) and not SAID_TO_CLOSE.search(self.agent.request):
             raise Refused("Not done: the person did not ask to close anything, and this may be theirs. Leave it open.\n" + self.show(self.seen))
         question = question_for(step, self.last_typed, self.seen)
+        if question and self.agent.on_its_own and not always_asks(step, self.seen, self.agent.asked_for()):
+            question = ""
         if question:
             asked_on, typed = self.seen, v1.plain((self.last_typed or {}).get("text", ""))
             answer = self.agent.ask_person(question)
@@ -1108,7 +1173,7 @@ class Task:
         shown = self.show(after)
         if self.agent.tools_in_background() and self.failures and not self.asked_for_front and self.agent.tools.surface == "app":
             self.asked_for_front = True  # once, and only after a second try
-            if understood(self.agent.ask_person(f"{self.agent.tools.app} doesn't react behind your windows. I'm about to bring it to the front for this step. Shall I?")) == "yes":
+            if self.agent.on_its_own or understood(self.agent.ask_person(f"{self.agent.tools.app} doesn't react behind your windows. I'm about to bring it to the front for this step. Shall I?")) == "yes":
                 self.agent.tools.in_front = True
         elif not self.agent.tools_in_background():
             self.agent.tools.in_front = True  # some apps only react when they are in front, so the next try is made there
@@ -1229,6 +1294,35 @@ class Task:
         after = self.agent.look_settled(before)
         return f"{'Done, and the screen changed.' if state(after) != before else 'Sent, but nothing on the screen seems to have changed.'}\n{self.show(after)}"
 
+    def draw(self, strokes):
+        """The mouse with its button held down. What a drawing shows is not among the controls and texts, so it comes back as letters."""
+        tools = self.agent.tools
+        if tools.surface != "web":
+            raise Refused(f"Only on a web page. For a drawing, open a drawing site such as https://jspaint.app.\n{self.show(self.seen)}")
+
+        def point(one):
+            return isinstance(one, list) and len(one) == 2 and all(isinstance(n, (int, float)) and 0 <= n <= 100 for n in one)
+        if not isinstance(strokes, list) or len(strokes) > MAX_STROKES or not all(
+                isinstance(one, dict) and isinstance(one.get("points"), list) and 1 <= len(one["points"]) <= 60 and all(map(point, one["points"])) for one in strokes):
+            raise Refused(f"Give up to {MAX_STROKES} strokes, each with 1 to 60 points [x, y] from 0 to 100.")
+        self.check_stop()
+        self.repeatable = self.repeatable and not strokes
+        before = tools.in_chrome(tools.chrome.drawing)
+        if strokes:
+            self.agent.show(text="Drawing")
+            try:
+                tools.in_chrome(tools.chrome.draw, strokes, self.check_stop)
+            except ToolError as error:
+                raise self.failed(f"{error}\n{self.fresh()}", "I couldn't draw there.") from None
+            self.acted += 1
+            self.drew = True
+            time.sleep(0.3)
+        now = tools.in_chrome(tools.chrome.drawing)
+        self.seen = tools.look()
+        came = "" if not strokes else "Drawn. " if now != before else "The mouse moved, but the drawing looks the same. Check which tool and colour is chosen. "
+        return (f"{came}The drawing area now, 64 letters wide and 26 rows high. A dot is the ground; k black, w white, g grey, r red, o orange, y yellow, G green, b blue, c light blue, p purple, "
+                "m pink, n brown:\n" + "\n".join(now) + f"\n{self.show(self.seen, MAX_SCREEN - 2200)}")
+
     def several(self, screen, steps):
         """Steps chosen together from one screen. Each is checked again on the screen as it is when its turn comes."""
         if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_LIST or not all(isinstance(step, dict) for step in steps):
@@ -1241,7 +1335,7 @@ class Task:
                 raise Refused(f"Did the first {place}. '{given.get('action')}' can't be part of a list.\n{self.show(self.seen)}")
             step = self.step(given["action"], screen, mark=given.get("mark"), text=given.get("text"))
             # The last step may ask, such as the button of a form that has just been filled in, but only if all before it went as planned.
-            if place and not (smooth and place + 1 == len(steps)) and question_for(step, self.last_typed, self.seen):
+            if place and not (smooth and place + 1 == len(steps)) and question_for(step, self.last_typed, self.seen) and not self.agent.on_its_own:
                 what = step["target"]["label"] if step["target"] else "Return"
                 raise Refused(f"Did the first {place}. '{what}' needs a call of its own.\n{self.show(self.seen)}")
             if place and not self.agent.notes.empty():
@@ -1281,7 +1375,7 @@ class Task:
             last, self.seen = v1.screen_text(self.seen), self.agent.tools.look()
             if v1.screen_text(self.seen) != last or proof not in last:  # it is still changing, or the proof may be on its way
                 self.seen = self.agent.look_settled()
-        if not self.acted or (proof and proof in v1.screen_text(self.seen)):
+        if not self.acted or self.drew or (proof and proof in v1.screen_text(self.seen)):
             self.evidence = evidence
             return self.end(True, say or "Done.")
         raise self.failed(f"Not accepted: those words are not on the screen.\n{self.show(self.seen)}",
@@ -1588,6 +1682,7 @@ class AgentV2(v1.VoiceAgent):
         self.acted = 0  # steps carried out in the latest task
         self.mend = None  # the saved task that no longer worked as saved
         self.last = None  # the request and the task that worked last, which can be saved
+        self.last_place = ""  # the page or window that the last task ended at
         self.notes = queue.Queue()  # what the person said while a task was running
         self.screen_number = 0
         self.tasks, self.last_end, self.turn_open = 0, 0.0, False  # the conversation so far
@@ -1596,7 +1691,8 @@ class AgentV2(v1.VoiceAgent):
         self.explained = []  # what they said to that, until it works
         self.to_think_over, self.thinking, self.talking = [], None, threading.RLock()  # hard tasks that it still has to learn from
         self.on_slides = []  # what it wrote in presentations, which it may change without asking
-        self.earlier = []  # the last requests and what came of them, for when Gemini has to start again
+        self.earlier = chat.load()  # the conversation, for when Gemini has to start again
+        self.on_its_own = False  # True: it asks only before what costs money, can't be undone, or was not asked for
         self.notice, self.checked_plan = (lambda text: None), 0.0  # notice(text) tells the person something about their plan
         super().__init__(say, ask, tools=tools or Tools(), brain=brain or Antigravity(self.tool_call), log=log, settle=settle)
         self.tools.waiting = lambda text: self.show(text=text, needs="Chrome")  # the panel then offers to show it
@@ -1647,6 +1743,10 @@ class AgentV2(v1.VoiceAgent):
             self.tools.own_tab.stop_asking()
         if hasattr(self.tools, "interrupt"):
             self.tools.interrupt()  # a step that is under way ends too
+
+    def asked_for(self):
+        """What the person asked for. "Go on" and the like mean what they said before."""
+        return self.request if len(self.request.split()) > 4 or not self.earlier else f"{self.earlier[-1]['asked']}\n{self.request}"
 
     def ask_person(self, question):
         """What the person answered, or '' if they said nothing in time."""
@@ -1764,7 +1864,8 @@ class AgentV2(v1.VoiceAgent):
         if broke:
             self.forget()  # nobody knows how far it got. What was said is kept in `earlier`
         self.log(f"[agent] {'done' if ok else 'not done'}: {message}")
-        self.earlier = [*self.earlier[-5:], (time.time(), private.mask(task)[:300], private.mask(message)[:300])]
+        self.earlier = [*self.earlier, chat.turn(task, message, self.last_place)][-chat.MOST:]
+        chat.store(self.earlier)
         self.say(message)
         self.show(done=max(1.5, len(message) * 0.065))  # long enough to hear it
         try:
@@ -1785,16 +1886,19 @@ class AgentV2(v1.VoiceAgent):
 
     def before_this(self):
         """What was said before, for a Gemini that was started anew. It goes into the message, so "go on" still means something."""
-        recent = [(asked, came) for when, asked, came in self.earlier if time.time() - when < REMEMBER_SECONDS]
-        return "EARLIER IN THIS CONVERSATION, for context only. Don't do these again unless asked:\n" + "\n".join(
-            f"- They said: {asked}\n  You answered: {came}" for asked, came in recent) + "\n\n" if recent else ""
+        return chat.in_words(self.earlier)
+
+    def new_conversation(self):
+        """As with a new chat. What it has learned stays."""
+        self.forget()
+        self.tools.surface, self.earlier, self.last_place, self.lesson, self.explained = None, [], "", None, []
+        chat.store([])
 
     def switch_account(self):
         """Sign out and open Google's own sign-in. No sign-in is stored or copied here. Returns what to tell the person."""
         if self.busy():
             return "I'm still working. Ask me again when I'm done."
-        self.forget()
-        self.earlier = []
+        self.new_conversation()
         worked = self.brain.sign_in_again()
         try:
             self.brain.start()
@@ -1954,11 +2058,10 @@ class AgentV2(v1.VoiceAgent):
 
     def forget(self):
         self.brain.close()
-        self.tools.surface = None  # the next task starts from the task, not from whatever was open
         self.tasks, self.turn_open = 0, False
 
     def continue_or_start_again(self):
-        """Keep the conversation for a follow-up, unless it is old, long, or did not end its last turn."""
+        """Keep Gemini's own memory for a follow-up, unless it is old, long, or did not end its last turn. Then it is told what was said."""
         if self.tasks > MAX_FOLLOW_UPS or self.last_end and time.time() - self.last_end > REMEMBER_SECONDS:
             self.forget()
         deadline = time.time() + 5
@@ -2174,6 +2277,9 @@ class AgentV2(v1.VoiceAgent):
         try:
             self.tools.in_front = not self.tools_in_background()
             try:
+                if chat.START_NEW.fullmatch(saved.tidy(request)):
+                    self.new_conversation()
+                    return True, "Okay, we start fresh."
                 if done := self.about_saved(request) or self.about_learned(request) or self.instant(request, task):
                     self.lesson = None
                     return done
@@ -2255,6 +2361,7 @@ class AgentV2(v1.VoiceAgent):
             self.log(f"[agent] took {spent:.1f} s: {task.busy_seconds:.1f} s on the Mac, the rest waiting for Gemini. {task.calls} calls"
                      + (f", which it chose after {', '.join(f'{wait:.1f}' for wait in task.waits)} s" if task.waits else ""))
             self.last_end = time.time()
+            self.last_place = f"{task.seen['title']} {task.seen['url']}".strip() if task.seen else ""
             self.task = None  # from here on, no tool call does anything
 
 

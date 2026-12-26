@@ -14,6 +14,20 @@ enum WorkMode {
     }
 }
 
+/// Whether it asks before each step of weight, or only before what costs money, can't be undone or was not asked for.
+enum Autonomy {
+    private static let key = "WorksOnItsOwn"
+
+    static var on: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: key)
+            BridgeIPCClient.shared.request("/api/on-its-own?on=\(newValue ? 1 : 0)", method: "POST") { _ in }  // also for a task that is running
+            NotificationCenter.default.post(name: HUDConfigManager.configDidChangeNotification, object: HUDConfigManager.shared.config)
+        }
+    }
+}
+
 /// A small window that says what the agent is doing, and in which window, while it works in the background.
 /// It never takes the keyboard. Closing it changes nothing about the work.
 final class WorkWindow: NSPanel {

@@ -165,12 +165,34 @@ class TestSeeingAndShowing(unittest.TestCase):
         self.assertIn("go on with open_url", text)
         self.assertEqual((agent.tools.surface, agent.tools.app, task.result), ("web", "Chrome", None))
 
+    def test_on_its_own_it_asks_only_about_what_weighs_and_was_not_asked_for(self):
+        def step(label, action="press"):
+            return {"action": action, "target": {"label": label, "role": "button", "value": ""}, "url": "https://example.com/logout"}
+        page = {"title": "Mail", "text": "", "marks": [], "url": "https://mail.example"}
+        for label, request, asks in (("Send", "Send Asha a mail", False), ("Send", "Read my latest mail", True), ("Post", "Show me the latest post and its first reply", True), ("Post", "Can you post this on X", False), ("Submit", "Fill in the form", False), ("Replace", "Change the title", False),
+                                     ("Buy now", "Buy the blue one", True), ("Delete", "Delete the draft", False), ("Delete", "Sort my notes", True), ("Accept all", "Find a hotel", False),
+                                     ("Allow", "Open the map", True), ("Book now", "Book the hotel", True)):
+            self.assertEqual(v2.always_asks(step(label), page, request), asks, (label, request))
+        self.assertTrue(v2.always_asks(step("Delete"), {**page, "text": "This can't be undone."}, "Delete the draft"))
+        self.assertTrue(v2.always_asks(step("", "open_url"), page, "Open it"))
+        self.assertEqual([v2.always_asks({**step("", "enter"), "target": None}, page, said) for said in ("Post this on X", "Look up trains")], [False, True])
+
+    def test_go_on_means_what_was_asked_before(self):
+        agent, _, _ = begin()
+        agent.earlier, agent.request = [v2.chat.turn("Post this on X", "Please sign in first.")], "go on"
+        self.assertIn("Post this on X", agent.asked_for())
+        agent.request = "What is the weather in Mysuru tomorrow"
+        self.assertNotIn("Post", agent.asked_for())
+
     def test_gemini_is_told_what_came_before_when_it_starts_again(self):
         agent, _, _ = begin()
         self.assertEqual(agent.before_this(), "")
-        agent.earlier = [(time.time(), "Create a presentation", "Please sign in first."), (time.time() - 9999, "An old one", "Done.")]
-        self.assertIn("They said: Create a presentation\n  You answered: Please sign in first.", agent.before_this())
-        self.assertNotIn("old one", agent.before_this())
+        agent.earlier = [v2.chat.turn("Create a presentation", "Please sign in first.", "Slides https://docs.google.com/")]
+        self.assertIn("They said: Create a presentation\n  You answered: Please sign in first.\n  You were at: Slides", agent.before_this())
+        v2.chat.store(agent.earlier)
+        self.assertEqual(v2.chat.load(), agent.earlier)  # also after Mac Agent was started anew
+        agent.new_conversation()
+        self.assertEqual((agent.before_this(), v2.chat.load()), ("", []))
 
     def test_a_low_limit_is_mentioned_and_the_account_is_never_switched_by_itself(self):
         agent, _, _ = begin()

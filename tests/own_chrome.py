@@ -3,6 +3,7 @@
 
     python3 tests/own_chrome.py
 """
+import http.server
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+os.environ["MAC_AGENT_OWN_CHROME"] = "1"
 os.environ["MAC_AGENT_LEARNED"] = os.path.join(tempfile.mkdtemp(), "learned.json")  # not what it has really learned here
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/agent"))
 import agent_v2  # noqa: E402
@@ -43,6 +45,53 @@ def stop_while_it_waits():
         assert answers == [False] and tab.asking is None, answers
 
 
+PAGES = {
+    "/": b"<title>Links</title><a href=/paint target=_blank rel=noopener>Paint</a>",
+    "/paint": b"""<title>Paint</title><body style='margin:0'><button style='position:absolute;left:300px;top:100px'>Undo</button><canvas width=600 height=400></canvas><script>
+      const c = document.querySelector('canvas'), g = c.getContext('2d'); let on = false;
+      g.fillStyle = '#fff'; g.fillRect(0, 0, 600, 400); g.lineWidth = 6; g.strokeStyle = '#d22';
+      c.onmousedown = e => { on = true; g.beginPath(); g.moveTo(e.offsetX, e.offsetY); };
+      c.onmousemove = e => { if (on && e.buttons) { g.lineTo(e.offsetX, e.offsetY); g.stroke(); } };
+      onmouseup = () => on = false;</script>"""}
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(PAGES.get(self.path, b""))
+
+    def log_message(self, *_):
+        pass
+
+
+def site():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def behind_another_tab(tools, address):
+    """A link opens a tab of its own, which it follows, and it draws there although nobody can see that tab."""
+    tools.own_tab.quiet = True
+    tools.open_url(address + "/")
+    time.sleep(0.5)
+    link = next(mark for mark in tools.look()["marks"] if mark["label"] == "Paint")
+    tools.press(link)
+    time.sleep(1)
+    seen = tools.look()
+    assert seen["url"] == address + "/paint" and "Private" not in json.dumps(seen), seen
+    tools.own_tab.draw([{"points": [[20, 20], [80, 80]]}, {"points": [[50, 55], [35, 75], [50, 95], [65, 75], [50, 55]], "curved": True}])
+    rows = tools.own_tab.drawing()
+    assert sum(row.count("r") for row in rows) > 30 and rows[0].startswith("...."), rows
+    try:
+        tools.own_tab.draw([{"points": [[53, 28], [90, 90]]}])
+        raise AssertionError("it began to draw on a button")
+    except web.ChromeError as error:
+        assert "Undo" in str(error), error
+
+
 def main():
     stop_while_it_waits()
     folder = tempfile.mkdtemp()
@@ -65,7 +114,6 @@ def main():
         assert found and "remote-debugging-port=0" in subprocess.run(["ps", "-o", "command=", "-p", str(found)], capture_output=True, text=True).stdout, found
         asked = []
         tools.waiting = asked.append
-        agent_v2.OWN_CHROME = agent_v2.re.compile("data:|about:")
         for title in ("First", "Second"):  # the second one in the same tab
             tools.open_url(page(title))
             time.sleep(0.5)
@@ -78,13 +126,11 @@ def main():
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as reply:
             tabs = [tab["title"] for tab in json.load(reply) if tab["type"] == "page"]
         assert sorted(tabs) == ["Private", "Second"], tabs
-        agent_v2.OWN_CHROME = agent_v2.re.compile("https://docs")
-        tools.own_tab.look = lambda: {"url": "https://mail.example/", "marks": [], "text": "secret", "title": ""}
-        try:
-            tools.look_at_page()
-            raise AssertionError("it read another site there")
-        except agent_v2.ToolError as error:
-            assert "secret" not in str(error)
+        behind_another_tab(tools, "http://127.0.0.1:%d" % site().server_port)
+        account = {"role": "a", "label": "Google Account: Asha Rao (asha.rao@example.com)", "value": ""}
+        tools.own_tab.look = lambda: {"url": "https://mail.example/", "marks": [account], "text": "Hello Asha Rao, sent to asha.rao@example.com", "title": "Inbox"}
+        seen = json.dumps(tools.look_at_page())
+        assert "Asha" not in seen and "asha.rao" not in seen and "[you]" in seen, seen
         print("OK: it has a tab of its own, and left the private one alone")
     finally:
         tools.close()

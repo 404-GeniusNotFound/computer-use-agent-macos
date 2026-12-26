@@ -3,15 +3,19 @@
 It sees what a person sees: controls inside frames and web components, tabs that a link opened, and the small
 windows in which a page asks "Are you sure?". The scripts run apart from the page's own, so a page can't change them.
 """
+import base64
 import ctypes
 import itertools
 import json
+import math
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -267,6 +271,105 @@ def to_front(process):
     return done
 
 
+# The place to draw on: the largest canvas or drawing that can be seen, or else the whole window. With what stands at the given points, given in percent of it.
+AREA = """((points) => {
+  const seen = e => {
+    let {left, top, right, bottom} = e.getBoundingClientRect();
+    [left, top, right, bottom] = [Math.max(left, 0), Math.max(top, 0), Math.min(right, innerWidth), Math.min(bottom, innerHeight)];
+    for (let n = e.parentElement; n; n = n.parentElement) if (getComputedStyle(n).overflow !== 'visible') {
+      const r = n.getBoundingClientRect();
+      [left, top, right, bottom] = [Math.max(left, r.left), Math.max(top, r.top), Math.min(right, r.right), Math.min(bottom, r.bottom)];
+    }
+    return {left, top, width: right - left, height: bottom - top};
+  };
+  const all = root => [...root.querySelectorAll('*')].flatMap(e => [e, ...(e.shadowRoot ? all(e.shadowRoot) : [])]);
+  const size = r => Math.max(r.width, 0) * Math.max(r.height, 0);
+  let area = {left: 0, top: 0, width: innerWidth, height: innerHeight}, kind = 'the page', best = innerWidth * innerHeight / 25;
+  for (const e of all(document)) if (e.matches('canvas, svg') && e.checkVisibility({visibilityProperty: true, opacityProperty: true}) && size(seen(e)) > best * 1.001) {
+    area = seen(e); kind = e.tagName.toLowerCase(); best = size(area);
+  }
+  const blocked = points.map(([px, py]) => {
+    const x = area.left + area.width * px / 100, y = area.top + area.height * py / 100;
+    let e = document.elementFromPoint(x, y), inner;
+    while (e?.shadowRoot && (inner = e.shadowRoot.elementFromPoint(x, y)) && inner !== e) e = inner;
+    const control = e?.closest('button, a[href], input, select, textarea, [role=button], [role=menuitem], [role=link], [role=dialog]');
+    return control ? (control.ariaLabel || control.innerText || control.title || control.tagName).trim().slice(0, 60) : '';
+  });
+  return {...area, kind, blocked};
+})(POINTS)"""
+
+
+def through(points, curved, step):
+    """The way of the pointer: straight from point to point, or in a smooth curve through all of them."""
+    if len(points) < 2:
+        return points
+    if curved and len(points) > 2:
+        closed = points[0] == points[-1]
+        around = [points[-2] if closed else points[0], *points, points[1] if closed else points[-1]]
+        way = [points[0]]
+        for p0, p1, p2, p3 in zip(around, around[1:], around[2:], around[3:]):
+            parts = max(2, round(math.dist(p1, p2) / step))
+            for t in (n / parts for n in range(1, parts + 1)):
+                way.append(tuple(0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t ** 3) for a, b, c, d in zip(p0, p1, p2, p3)))
+        return way
+    way = [points[0]]
+    for a, b in zip(points, points[1:]):
+        parts = max(1, round(math.dist(a, b) / step))
+        way += [(a[0] + (b[0] - a[0]) * n / parts, a[1] + (b[1] - a[1]) * n / parts) for n in range(1, parts + 1)]
+    return way
+
+
+def pixels(png):
+    """The rows of a small picture from Chrome, as brightness and colour of each point. Only the kinds of PNG that Chrome writes."""
+    place, data, wide, high, kind = 8, b"", 0, 0, 2
+    while place < len(png):
+        size, name = struct.unpack(">I4s", png[place:place + 8])
+        body = png[place + 8:place + 8 + size]
+        if name == b"IHDR":
+            wide, high, _, kind = struct.unpack(">IIBB", body[:10])
+        elif name == b"IDAT":
+            data += body
+        place += size + 12
+    data, each = zlib.decompress(data), {2: 3, 6: 4}[kind]
+    rows, last = [], bytearray(wide * each)
+    for y in range(high):
+        start = y * (wide * each + 1)
+        how, row = data[start], bytearray(data[start + 1:start + 1 + wide * each])
+        for i in range(len(row)):
+            left, up, corner = row[i - each] if i >= each else 0, last[i], last[i - each] if i >= each else 0
+            if how == 4:
+                guess = left + up - corner
+                near = min((abs(guess - left), 0, left), (abs(guess - up), 1, up), (abs(guess - corner), 2, corner))[2]
+            else:
+                near = (0, left, up, (left + up) // 2)[how]
+            row[i] = (row[i] + near) & 255
+        rows.append([tuple(row[i:i + 3]) for i in range(0, len(row), each)])
+        last = row
+    return rows
+
+
+def sketch(rows, columns=64, lines=26):
+    """A picture in letters, so that a model that gets no pictures can tell what is drawn: . is the ground, and each other colour has a letter."""
+    names = {"k": (0, 0, 0), "w": (255, 255, 255), "g": (128, 128, 128), "r": (220, 30, 30), "o": (255, 140, 0), "y": (250, 220, 40), "G": (30, 150, 60),
+             "b": (40, 80, 220), "c": (60, 190, 220), "p": (140, 60, 190), "m": (240, 90, 170), "n": (130, 80, 40)}
+    count = {}
+    for row in rows:
+        for point in row:
+            count[point] = count.get(point, 0) + 1
+    ground = max(count, key=count.get)
+    far = lambda one, other: sum(abs(a - b) for a, b in zip(one, other))
+    drawn = []
+    for line in range(lines):
+        text = ""
+        for column in range(columns):
+            cell = [rows[y][x] for y in range(line * len(rows) // lines, max((line + 1) * len(rows) // lines, line * len(rows) // lines + 1))
+                    for x in range(column * len(rows[0]) // columns, max((column + 1) * len(rows[0]) // columns, column * len(rows[0]) // columns + 1))]
+            point = max(cell, key=lambda one: far(one, ground))
+            text += "." if far(point, ground) < 60 else min(names, key=lambda name: far(names[name], point))
+        drawn.append(text)
+    return drawn
+
+
 class ChromeError(RuntimeError):
     pass
 
@@ -287,6 +390,7 @@ class Page:
         self.session, self.target, self.parent = session, target["targetId"], parent
         self.title, self.opener = target.get("title", ""), target.get("openerId")
         self.context, self.loading, self.dialog = None, False, None
+        self.typed = False  # something was written in it, so it may ask before it is left
 
 
 # The keys that move, confirm or add a slide: the name that Chrome uses, its code, its number and the text it types.
@@ -299,8 +403,11 @@ OPEN_DIALOG = "[...document.querySelectorAll('[role=dialog],[role=alertdialog]')
 
 
 class Chrome:
+    shared = False  # True for the Chrome that the person uses too
+
     def __init__(self, port):
         self.port, self.link = port, None
+        self.opened = 0.0  # when a page opened another tab
         self.quiet = False  # True: Chrome is never brought to the front, because the person is working in another window
         self.numbers, self.news = itertools.count(1), threading.Condition()
         self.sending = threading.Lock()
@@ -363,6 +470,8 @@ class Chrome:
             self.pages[new.session] = new
             for method, more in (("Page.enable", {}), ("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True})):
                 self.post(method, more, new.session)
+            if self.shared and target["type"] == "page":  # a tab behind another one stands still otherwise: it draws nothing, and many sites wait to be seen
+                self.post("Emulation.setFocusEmulationEnabled", {"enabled": True}, new.session)
             now = self.pages.get(self.current)
             if target["type"] == "page" and (now is None or new.opener == now.target):  # a link opened a new tab, so follow it
                 self.current = new.session
@@ -375,7 +484,10 @@ class Chrome:
             page.dialog = given
         elif page and event == "Page.javascriptDialogClosed":
             page.dialog = None
+        elif page and event == "Page.windowOpen":
+            self.opened = time.time()
         elif page and event == "Page.frameNavigated" and not given["frame"].get("parentId"):
+            page.typed = False
             page.context, page.title = None, given["frame"].get("name") or page.title
         elif page and event in ("Page.frameStartedLoading", "Page.frameStoppedLoading") and given["frameId"] == page.target:
             page.loading = event == "Page.frameStartedLoading"
@@ -563,6 +675,7 @@ class Chrome:
     def type(self, mark, text):
         page = self.pages.get(mark["page"])
         special = mark["role"] == "select" or mark.get("kind") in ("date", "time", "month", "week", "datetime-local", "color", "range")
+        page.typed = True
         if not special:
             self.press(mark)
         if mark.get("kind") == "drawn":  # its own field holds only a part of the text, so all of it is chosen with the keys
@@ -592,6 +705,31 @@ class Chrome:
         if not done:
             self.send("Input.insertText", page.session, stop_at_dialog=True, text=text)
 
+    def drawing_area(self, points=()):
+        return self.run(AREA.replace("POINTS", json.dumps(list(points))), self.page)
+
+    def drawing(self):
+        """What is on the drawing area now, in letters."""
+        area = self.drawing_area()
+        given = self.send("Page.captureScreenshot", self.page.session, format="png", clip={
+            "x": area["left"], "y": area["top"], "width": area["width"], "height": area["height"], "scale": min(1, 256 / area["width"])}, captureBeyondViewport=False)
+        return sketch(pixels(base64.b64decode(given["data"])))
+
+    def draw(self, strokes, stopped=lambda: None):
+        """Move the pointer with the button held down, once for each stroke. The points are in percent of the drawing area."""
+        page, area = self.page, self.drawing_area([stroke["points"][0] for stroke in strokes])
+        if name := next(filter(None, area["blocked"]), ""):
+            raise ChromeError(f"Nothing was drawn: a stroke would begin on '{name}', which is a control over the drawing area. Begin somewhere else, or use press for it.")
+        ways = [through([(area["left"] + area["width"] * x / 100, area["top"] + area["height"] * y / 100) for x, y in stroke["points"]], stroke.get("curved"), 1) for stroke in strokes]
+        step = max(6, sum(map(len, ways)) / 900)  # Chrome takes one move for each picture it paints
+        for way in ways:
+            way = [point for n, point in enumerate(way) if not n % round(step) or n == len(way) - 1]
+            stopped()
+            moves = [("mouseMoved", way[0], 0), ("mousePressed", way[0], 1), *(("mouseMoved", point, 1) for point in way[1:]), ("mouseReleased", way[-1], 0)]
+            for kind, (x, y), held in moves:
+                self.send("Input.dispatchMouseEvent", page.session, stop_at_dialog=True, type=kind, x=x, y=y, button="left" if held or kind == "mouseReleased" else "none",
+                          buttons=held, clickCount=1 if kind in ("mousePressed", "mouseReleased") else 0)
+
     def choose_all(self, page):
         for kind in ("rawKeyDown", "keyUp"):
             self.send("Input.dispatchKeyEvent", page.session, stop_at_dialog=True, type=kind, key="a", code="KeyA", windowsVirtualKeyCode=65,
@@ -610,6 +748,7 @@ class Chrome:
         With may_type, each text is typed letter by letter, because some cells, as in the tables of Desmos, take no text in one piece. It is
         given the name of the field first, since a Tab may have led anywhere."""
         page = self.page
+        page.typed = True
         for item in items:
             if self.run(OPEN_DIALOG, page):  # Return could send an invitation there
                 raise ChromeError("A window is open on the page. Close it first, with its own button.")
@@ -681,10 +820,11 @@ class Chrome:
 
 
 class OwnTab(Chrome):
-    """One tab in the Chrome that the person uses every day, where they are signed in. Only the tab that it opened itself is ever
-    connected to: the others are not listed, read or changed.
+    """A tab in the Chrome that the person uses every day, where they are signed in. Only the tab that it opened itself is ever
+    connected to, and the tabs that its own pages open: the others are not listed, read or changed.
 
     Chrome allows this when the person has turned it on in chrome://inspect/#remote-debugging, and asks them again for every connection."""
+    shared = True
     FILE = Path.home() / "Library/Application Support/Google/Chrome/DevToolsActivePort"
 
     def __init__(self):
@@ -754,4 +894,35 @@ class OwnTab(Chrome):
                 self.current = self.send("Target.attachToTarget", targetId=self.target, flatten=True)["sessionId"]
             with self.news:
                 self.news.wait_for(lambda: self.current in self.pages, timeout=PATIENCE)
-        super().open(url)
+        elif self.quiet and self.page.typed:  # "Leave page?" would bring Chrome to the front, and what was written there would be lost
+            self.join(self.send("Target.createTarget", url="about:blank", background=True)["targetId"])
+        quiet, self.quiet = self.quiet, False  # no window of its own: it stays among the person's tabs
+        try:
+            super().open(url)
+        finally:
+            self.quiet = quiet
+        self.target = self.page.target
+
+    def join(self, target):
+        """Connect to one more tab, and work there from now on."""
+        session = self.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        with self.news:
+            self.news.wait_for(lambda: session in self.pages, timeout=PATIENCE)
+        self.current, self.target = session, target
+
+    def look(self):
+        """A link may have opened a new tab. Chrome tells only that this happened, so the tab is looked up by the one that opened it."""
+        if self.opened:
+            mine = {page.target for page in self.tabs()}
+            new = [one["targetId"] for one in self.send("Target.getTargets")["targetInfos"]
+                   if one["type"] == "page" and one.get("openerId") in mine and one["targetId"] not in mine]
+            if new:
+                self.opened = 0.0
+                for target in new:
+                    self.join(target)
+            elif time.time() - self.opened > 3:
+                self.opened = 0.0
+        return super().look()
+
+    def pick_visible(self):
+        """Its own tab, whichever one the person looks at."""
