@@ -26,7 +26,7 @@ LIST = re.compile(r"(?:what (?:have|did|do) you (?:learned?|learnt|know how to d
 FORGET = re.compile(r"(?:please )?forget (?:what (?:you(?:'ve| have)? (?:learned|learnt)|I taught you)|what you know)(?: (?:about|in|on|for) (.+))?", re.I)
 FORGET_ALL = re.compile(r"(?:please )?forget everything you(?:'ve| have)? (?:learned|learnt)", re.I)
 TEACH = re.compile(r"(?:let me teach you(?: something)?|(?:I(?:'ll| will|'m going to| want to) )?teach you(?: something)?|remember(?: this)?|learn(?: this)?)(?: (?:for|about|in|on) ([^:,]{2,40}))?\s*[:,]\s*(.{8,})", re.I | re.S)
-FIGURE_OUT = re.compile(r"\b(?:figure (?:it|this|that) out|figure out how|find out how|learn how|look up how|teach yourself|work out how|read (?:the|its) (?:manual|help|guide|docs|documentation))\b", re.I)
+FIGURE_OUT = re.compile(r"\b(?:figure (?:it|this|that) out|(?:figure|find|work) out how(?! (?:many|much|long|far|old|big|often|high|tall|heavy|fast)\b)|learn how|look up how|teach yourself|read (?:the|its) (?:manual|help|guide|docs|documentation))\b", re.I)
 WRONG = re.compile(r"(?:no,? )?(?:that(?:'s| is| was)|this is|it(?:'s| is| was)) (?:wrong|not right|incorrect|not what I (?:asked|wanted|meant|said))\b.*", re.I | re.S)
 LEANS_ON_BEFORE = re.compile(r"\b(this|that|these|those|it|them|again|same|here|there|my screen|previous|above|instead|more|another)\b", re.I)
 
@@ -111,12 +111,12 @@ def places():
 
 
 def came_of(numbers, helped):
-    """Count what came of a task in which these notes were used. A note of its own that does harm twice, and more often than good, goes."""
+    """Count what came of a task in which these notes were used. A note of its own that does harm three times, and more often than good, goes. A harder task can fail with good notes too."""
     with lock:
         kept = load()
         for note in [note for note in kept["notes"] if note["number"] in numbers]:
             note["helped" if helped else "hurt"] += 1
-            if not note["taught"] and note["hurt"] >= 2 and note["hurt"] > note["helped"]:
+            if not note["taught"] and note["hurt"] >= 3 and note["hurt"] > note["helped"]:
                 kept["notes"].remove(note)
                 if note.get("before"):
                     kept["notes"].append(note["before"])
@@ -136,6 +136,8 @@ def can_repeat(request, task):
         literal = re.sub(re.escape(word), " ", literal, flags=re.I)
     if len(words(literal)) < 2:
         task["words"] = []  # with so little that stays the same, almost any request would fit, so only the very same one does
+    if any(step.get("think") for step in task["steps"]):
+        return False  # half of it with Gemini takes longer than all of it: 19.8 s instead of 12.4 s in Calculator
     return bool(task["steps"]) and not LEANS_ON_BEFORE.search(literal)
 
 
@@ -157,10 +159,20 @@ def drop_task(request):
         store(kept)
 
 
+def task_places(task):
+    return {place_of(step.get("url"), step.get("app")).casefold() for step in task["steps"] if step["action"] in ("open_app", "open_url")}
+
+
 def forget(about=""):
     """Forget the notes of a place and the tasks that name it, or everything. Returns how many."""
     with lock:
         kept, named = load(), about.casefold().strip(" .")
+        exact = any(note["place"].casefold() == named for note in kept["notes"]) or any(named in task_places(task) for task in kept["tasks"])
+        if named and exact:  # "Calculator" is the app, and not every site with that word in its name
+            notes = [note for note in kept["notes"] if note["place"].casefold() != named]
+            left = [task for task in kept["tasks"] if named not in task_places(task)]
+            store({**kept, "notes": notes, "tasks": left})
+            return len(kept["notes"]) + len(kept["tasks"]) - len(notes) - len(left)
         about_it = (lambda text: named in text.casefold() or named.replace("google ", "").rstrip("s") in text.casefold()) if named else (lambda text: True)
         notes = [note for note in kept["notes"] if not about_it(note["place"])]
         left = [task for task in kept["tasks"] if not about_it(task["request"])]

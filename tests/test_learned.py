@@ -55,8 +55,8 @@ def test_a_note_that_does_harm_goes_and_the_one_before_it_comes_back():
     first = learned.add("Notes", NOTE)
     second = learned.add("Notes", "Press the pencil in the corner and then write, as the plus does nothing.", instead_of=first["number"])
     assert [n["number"] for n in learned.notes_for("notes")] == [second["number"]]
-    learned.came_of({second["number"]}, False)
-    learned.came_of({second["number"]}, False)
+    for _ in range(3):
+        learned.came_of({second["number"]}, False)
     assert [n["text"] for n in learned.notes_for("Notes")] == [NOTE]
 
 
@@ -250,3 +250,38 @@ def test_showing_ends_with_done_and_becomes_a_note():
     note, = learned.notes_for("Notes")
     assert note["taught"] and "To start a note, the person showed these steps: 1. in Notes, press Button \"New Note\"." in note["text"] and "this is for work" in note["text"]
     assert not shown.DONE.fullmatch("done with the first part")
+
+
+def test_forgetting_an_app_leaves_a_site_with_the_same_word():
+    learned.add("Calculator", NOTE)
+    learned.add("desmos.com", NOTE + " Then wait.")
+    learned.keep_task(saved.make("Draw a circle in the Desmos calculator", "Draw a circle in the Desmos calculator", [{"action": "open_url", "url": "https://desmos.com/calculator"}], "Done.", ""))
+    learned.keep_task(saved.make("Add 2 and 2", "Add 2 and 2", [{"action": "open_app", "app": "Calculator"}], "4", "4"))
+    assert learned.forget("Calculator") == 2
+    kept = learned.load()
+    assert [n["place"] for n in kept["notes"]] == ["desmos.com"] and len(kept["tasks"]) == 1
+
+
+def test_something_else_after_the_question_is_not_a_lesson():
+    agent = agent_with(Gemini(("ask_to_teach", {"say": "How?"})))
+    agent.lesson = (time.time(), "Draw a line", "desmos.com")
+    task = v2.Task(agent)
+    task.places = ["Spotify"]
+    assert not agent.is_answer("Open Spotify and play some jazz", task)
+    assert not agent.is_answer("How many days are in a leap year?", task)
+    task.places.append("desmos.com")
+    assert agent.is_answer("Press the plus and choose table", task)
+
+
+def test_giving_up_after_real_tries_asks_to_be_taught():
+    agent = agent_with(Gemini())
+    for trouble, say, stuck in ((2, "I couldn't fit a line.", True), (0, "There is no such app.", False), (3, "Please sign in first.", False)):
+        task = v2.Task(agent)
+        task.trouble = trouble
+        task.call("give_up", {"say": say})
+        assert task.stuck == stuck and (v2.TEACH_ME in task.result[1]) == stuck
+
+
+@pytest.mark.parametrize("said, asks", [("figure out how to do it", True), ("work out how many days are left", False), ("find out how much it costs", False), ("I don't know, figure it out", True)])
+def test_figure_it_out_is_told_from_a_question(said, asks):
+    assert bool(learned.FIGURE_OUT.search(said)) == asks

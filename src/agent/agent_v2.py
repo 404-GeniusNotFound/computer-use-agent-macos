@@ -266,7 +266,7 @@ def question_for(step, last_typed, seen):
     if step["action"] == "open_url" and acts_by_itself(step["url"]):
         parts = [part.lower() for part in urlsplit(step["url"]).path.split("/") if part]
         page = next((part for part in parts if part in LINK_THAT_ACTS), parts[-1] if parts and re.fullmatch(r"[a-z][a-z-]{1,30}", parts[-1]) else "")
-        return f"I'm about to open {page.replace('-', ' ') + ' on ' if page else ''}{in_words(step['url'])}. Shall I?"
+        return f"I'm about to open {page.replace('-', ' ') + ' on ' if page else 'a page on ' if in_words(step['url']) == 'this Mac' else ''}{in_words(step['url'])}. Shall I?"
     place = in_words(seen["url"]) or seen["title"][:60].strip(" :")
     return f"{'On' if place == 'this Mac' else 'In'} {place}: {question}" if question and place else question
 
@@ -619,6 +619,7 @@ class Task:
         self.busy_seconds = 0.0  # spent on the Mac, rather than waiting for Gemini
         self.trail, self.trouble = [], 0  # every call with what came of it, and how many went wrong
         self.places, self.used, self.read = [], set(), []  # where it was, which of its notes it was given, and what it saw
+        self.declined = False  # the person said no or nothing, so the end says nothing about how well it worked
         self.stuck = False  # it needs the person to show it how
         self.not_right = {}  # boxes on slides that could not be written as asked, and why
         self.on_slides = ""  # what the slides said when they were read back
@@ -771,7 +772,9 @@ class Task:
             self.stuck = True
             return self.end(False, str(given.get("say") or "").strip() or f"I'm stuck. {TEACH_ME}")
         if name == "give_up":
-            return self.end(False, str(given.get("say") or "").strip() or "I can't do that from here.")
+            say = str(given.get("say") or "").strip() or "I can't do that from here."
+            self.stuck = self.trouble >= 2 and not self.declined and not re.search(r"\bsign(?:ed)?[- ]?in\b", say, re.I)  # it tried and did not find the way
+            return self.end(False, f"{say} {TEACH_ME}" if self.stuck else say)
         if name == "tell":
             self.agent.say(str(given.get("say") or "")[:200])
             return "Said."
@@ -851,6 +854,7 @@ class Task:
                 self.agent.notes.put(answer)  # it reaches Gemini as the person's own words
                 raise Refused(f"Not done, because the person did not say yes. Do what they said instead.\n{self.show(self.seen)}")
             if understood(answer) == "no":
+                self.declined = True
                 self.end(False, "Okay, I left it.")
                 raise Refused("The person did not say yes. The task has ended.")
             if step["action"] in ("press", "enter"):  # the screen may have moved on while the person was answering
@@ -893,6 +897,9 @@ class Task:
             return f"Done. It was already open.\n{self.show(after)}"
         if step["action"] == "press" and re.fullmatch(r"(all )?clear|a?c", step["target"]["label"].strip(), re.I):
             return f"Done. There was nothing to clear.\n{self.show(after)}"
+        if step["action"] == "press" and re.fullmatch(r"\d", step["target"]["label"].strip()):  # 1.60 reads the same as 1.6
+            self.note(step)
+            return f"Pressed, but the screen reads the same, as it does for a zero after the point. Check the number at the end.\n{self.show(after)}"
         shown = self.show(after)
         self.agent.tools.in_front = True  # some apps only react when they are in front, so the next try is made there
         raise self.failed(f"Nothing changed on the screen. Try another way.\n{shown}", "I tried three times and nothing changed.")
@@ -1525,8 +1532,8 @@ class AgentV2(v1.VoiceAgent):
                     f"The task: {hard['request']}\nIt {'worked' if hard['worked'] else 'did not work'}. What you did:\n" + "\n".join(f"{n}. {line}" for n, line in enumerate(hard["trail"], 1))
                     + f"\n{learned.in_words(notes)}"
                     "If something there would save steps or a mistake in ANOTHER task at the same place, call learn, at most twice. Say which steps or keys work, in which order, and which don't. "
-                    "Write it in your own words, in general terms, without the names, texts or results of this task, and only what the lines above show to have worked or failed: "
-                    "never something that you only read on a help page. "
+                    "Write it in your own words, in general terms, without the names, texts or results of this task, and only what the lines above show to have worked: "
+                    "that one try failed does not mean that it never works, so say what to do instead. Never write something that you only read on a help page. "
                     f"If a note of yours was wrong or incomplete, correct it with instead_of. The place is where the work was done, not the help page: {', '.join(hard['places'])}. "
                     "If there is nothing new to learn, just answer: nothing.")
                 self.turn_open = True
@@ -1550,15 +1557,20 @@ class AgentV2(v1.VoiceAgent):
         self.log(f"[agent] learned about {place}: {kept['text']}")
         return "Kept.", False
 
+    def is_answer(self, request, task):
+        """Whether this explained what it had asked to be taught, and was not a question or something else to do in another place."""
+        place = self.lesson[2]
+        return not learned.FIGURE_OUT.search(request) and not READS.search(request) and (not place or place in task.places)
+
     def after(self, request, task):
         """What there is to learn from a task that has just ended."""
         worked, person = task.result[0], self.request.partition("\n")[2]
-        if self.lesson and worked and not learned.FIGURE_OUT.search(request):  # it asked, they explained, and it worked. Their own words are kept, whatever Gemini makes of them
+        if self.lesson and worked and self.is_answer(request, task):  # it asked, they explained, and it worked. Their own words are kept, whatever Gemini makes of them
             _, asked, place = self.lesson
             learned.add(place or (task.places[-1] if task.places else ""), private.mask(f"To \"{asked[:120]}\", the person said: {request[:400]}"), taught=True)
             person = f"{request}\n{person}"
         self.lesson = (time.time(), self.lesson[1] if self.lesson else request, task.places[-1] if task.places else "") if task.stuck else None
-        if task.acted and task.used:
+        if task.acted and task.used and not task.declined:
             learned.came_of(task.used, worked and task.trouble < 3)
         if task.places and (task.trouble or person.strip() or task.calls >= 6 and task.acted):
             self.to_think_over = [*self.to_think_over[-2:], {"request": private.mask(request), "worked": worked, "trail": task.trail[-40:], "places": task.places,
