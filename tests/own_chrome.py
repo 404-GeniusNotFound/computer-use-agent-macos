@@ -129,7 +129,7 @@ def main():
             tools.open_url("https://slides.new")
             raise AssertionError("it opened something without being allowed to")
         except agent_v2.NotAllowed as error:
-            assert "chrome://inspect" in str(error), error
+            assert "Connect Chrome for Good" in str(error), error
         web.OwnTab.FILE = Path(folder, "DevToolsActivePort")
         for _ in range(100):
             if web.OwnTab.FILE.exists() and tools.own_tab.running():
@@ -169,4 +169,5 @@ def main():
         chrome.terminate()
 
 
-main()
+if __name__ == "__main__":
+    main()

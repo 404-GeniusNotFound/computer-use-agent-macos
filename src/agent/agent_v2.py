@@ -492,14 +492,16 @@ class Tools(v1.Tools):
                 if not address and sys.platform == "darwin" and web.OwnTab.FILE.parent.exists():  # it may only be closed
                     subprocess.run(["open", *(["-g"] if self.background else []), "-a", "Google Chrome"], capture_output=True, timeout=10, check=False)
                     until = time.time() + 8
-                    while not address and time.time() < until:
+                    while not address and time.time() < until and not self.own_tab.connect():
                         time.sleep(0.3)
                         address = self.own_tab.running()
             except PermissionError:
                 raise NotAllowed("macOS doesn't let me connect to your Chrome yet. In System Settings, Privacy & Security, Files & Folders, turn on Google Chrome under Mac Agent. Then say: go on.") from None
+        if not self.own_tab.connect():
             if not address:
-                raise NotAllowed("I need to work in your own Chrome, where you are signed in. Open chrome://inspect/#remote-debugging there and tick the box that allows it. Then say: go on.")
+                raise NotAllowed("I need to work in your own Chrome, where you are signed in. In my menu, choose Connect Chrome for Good, and follow the two steps. Then say: go on.")
             self.waiting("Click Allow in Chrome")
+            self.own_tab.log("[chrome] asking for a new connection")
             if not self.own_tab.ask():
                 raise NotAllowed("Chrome didn't let me in. Say go on, and then click Allow when Chrome asks.")
         self.chrome, self.surface, self.app = self.own_tab, "web", "Chrome"
@@ -1750,6 +1752,8 @@ class AgentV2(v1.VoiceAgent):
         self.notice, self.checked_plan = (lambda text: None), 0.0  # notice(text) tells the person something about their plan
         super().__init__(say, ask, tools=tools or Tools(), brain=brain or Antigravity(self.tool_call), log=log, settle=settle)
         self.tools.waiting = lambda text: self.show(text=text, needs="Chrome")  # the panel then offers to show it
+        if own := getattr(self.tools, "own_tab", None):
+            own.log, own.cancelled = self.log, lambda: self.busy() and self.stop()
 
     # In front of the person, or behind their windows
 

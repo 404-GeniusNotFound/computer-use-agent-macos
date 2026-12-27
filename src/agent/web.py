@@ -19,6 +19,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import chrome_host  # noqa: E402
 from perception.chrome_cdp import MinimalWebSocketClient  # noqa: E402
 
 WORLD = "mac-agent"
@@ -927,7 +928,8 @@ class OwnTab(Chrome):
     """A tab in the Chrome that the person uses every day, where they are signed in. Only the tab that it opened itself is ever
     connected to, and the tabs that its own pages open: the others are not listed, read or changed.
 
-    Chrome allows this when the person has turned it on in chrome://inspect/#remote-debugging, and asks them again for every connection."""
+    With Mac Agent's extension in that Chrome, nobody is asked again: the person allowed it by adding it. Without it, Chrome allows this
+    when it is turned on in chrome://inspect/#remote-debugging, and asks them again for every connection, so after each start of Mac Agent."""
     shared = True
     FILE = Path.home() / "Library/Application Support/Google/Chrome/DevToolsActivePort"
 
@@ -935,6 +937,8 @@ class OwnTab(Chrome):
         super().__init__(None)
         self.target = None  # its tab, to come back to when the connection was lost
         self.asking = None  # the connection that waits for the person to click Allow
+        self.cancelled = lambda: None  # the person clicked Cancel in Chrome's own notice about the extension
+        self.log = lambda line: None
 
     def running(self):
         """The address, or None if it is not turned on. A PermissionError means that macOS keeps Chrome's files closed. Chrome leaves the file behind when it closes, so the port is tried too."""
@@ -948,7 +952,33 @@ class OwnTab(Chrome):
         return f"ws://127.0.0.1:{port}{path}"
 
     def connect(self):
-        return bool(self.link)  # a new connection makes Chrome ask the person, so only ask() makes one
+        """Without the extension a new connection makes Chrome ask the person, so only ask() makes one."""
+        return bool(self.link) or self.through_extension()
+
+    def through_extension(self):
+        try:
+            link = chrome_host.Link()
+        except OSError:
+            return False
+        self.use(link)
+        self.log("[chrome] connected through the extension")
+        return True
+
+    def use(self, link):
+        self.answers, self.pages, self.current, self.link = {}, {}, None, link
+        threading.Thread(target=self.listen, args=(link,), daemon=True).start()
+
+    def listen(self, link):
+        super().listen(link)
+        self.log("[chrome] the connection has ended")
+
+    def note(self, event, given, session):
+        super().note(event, given, session)
+        if event == "Target.detachedFromTarget" and given.get("reason") == "canceled_by_user":
+            threading.Thread(target=self.cancelled, daemon=True).start()
+
+    def process(self):
+        return getattr(self.link, "process", 0) or super().process()
 
     def ask(self, seconds=150):
         """Connect. Chrome shows its question meanwhile. False means that nobody clicked Allow."""
@@ -959,14 +989,15 @@ class OwnTab(Chrome):
         self.asking = link
         try:
             link.connect()
-        except OSError:
+        except OSError as error:
             link.close()
+            self.log(f"[chrome] not let in: {error}")
             return False
         finally:
             self.asking = None
         link.sock.settimeout(None)
-        self.answers, self.pages, self.current, self.link = {}, {}, None, link
-        threading.Thread(target=self.listen, args=(link,), daemon=True).start()
+        self.use(link)
+        self.log("[chrome] the person clicked Allow")
         return True
 
     def listener(self):
