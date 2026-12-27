@@ -327,6 +327,10 @@ def question_for(step, last_typed, seen):
             return f"In {seen['title'][:60].strip(' :')}: I'm about to choose {step['target']['label'][:60]} in the menu. Shall I?"
         step = {**step, "action": "press"}
     question = v1.question_for(step, last_typed)
+    if question and seen["url"] and step["action"] == "press" and COSTS.search(step["target"]["label"]):  # what it is and what it costs, as the page says
+        total, prices = TOTAL.findall(seen["text"]), list(dict.fromkeys(PRICE.findall(seen["text"])))
+        price = f"The total is {total[-1]}." if total else f"The price is {prices[0]}." if len(prices) == 1 else f"The page shows {', '.join(prices[:3])}." if prices else "I see no price on this page."
+        question = f"I'm about to press {step['target']['label'][:60]} for {seen['title'][:80].strip()}. {price} Shall I?"
     if not question and step["action"] == "press":
         label = step["target"]["label"].replace("’", "'")
         everything = " ".join([seen["title"], seen["text"]] + [m["label"] for m in seen["marks"]]).replace("’", "'")
@@ -349,6 +353,8 @@ def question_for(step, last_typed, seen):
     return f"{'On' if place == 'this Mac' else 'In'} {place}: {question}" if question and place else question
 
 
+PRICE = re.compile(r"(?:[₹$€£¥]|\bRs\.?|\bINR|\bUSD|\bEUR|\bGBP)\s?\d[\d,]*(?:\.\d+)?", re.I)
+TOTAL = re.compile(r"\b(?:order |grand )?total\b[^\d₹$€£¥]{0,30}(" + PRICE.pattern + ")", re.I)
 COSTS = re.compile(r"\b(pay|payment|buy|purchase|order|checkout|check out|book|reserve|subscribe|donate|transfer|withdraw|bid|renew|upgrade|start trial)\b", re.I)
 SENDS = re.compile(r"\b(send|submit|post|publish|reply|tweet|share|invite|call|comment|forward|confirm)\b", re.I)
 SAID_TO_SEND = re.compile(r"\b(?:send|submit|publish|respond|write to|(?:write|make|create) (?:a |an |the |my )?(?:\w+ )?(?:post|reply|comment|e?-?mail|message|tweet)|fill (?:in|out))\b|"

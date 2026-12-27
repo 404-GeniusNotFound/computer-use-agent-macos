@@ -252,6 +252,11 @@ final class MainWindow: NSObject, NSTextFieldDelegate {
         one.window.orderFrontRegardless()
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         guard let view = one.window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        NSColor.windowBackgroundColor.setFill()
+        view.bounds.fill()
+        NSGraphicsContext.restoreGraphicsState()
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try? bitmap.representation(using: .png, properties: [:])?.write(to: file)
         one.window.orderOut(nil)

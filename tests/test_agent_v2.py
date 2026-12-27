@@ -177,6 +177,10 @@ class TestSeeingAndShowing(unittest.TestCase):
         self.assertTrue(v2.always_asks({**step("", "enter"), "target": None}, {**page, "text": "You're paying Asha"}, "Send it to Asha"))
         self.assertTrue(v2.always_asks(step("Remove"), {**page, "text": "This can't be undone."}, "Delete the draft"))
         self.assertTrue(v2.always_asks(step(""), page, "Tidy my notes"))
+        shop = {**page, "url": "https://shop.example/p/3", "title": "Trail Mesh Pro", "text": "₹3,650. 4.6 of 5"}
+        typed = {"text": "43", "label": "Size"}
+        self.assertEqual(v2.question_for(step("Buy now"), typed, shop), "In shop.example: I'm about to press Buy now for Trail Mesh Pro. The price is ₹3,650. Shall I?")
+        self.assertIn("The total is ₹3,749.", v2.question_for(step("Place your order"), typed, {**shop, "text": "Items: ₹3,650\nDelivery: ₹99\nOrder Total: ₹3,749"}))
         ok, small = {**step("OK"), "text": ""}, {**page, "text": "Delete this note?"}
         self.assertTrue(v2.question_for(ok, None, small) and v2.always_asks(ok, small, "Delete the note"))
         self.assertTrue(v2.question_for({**step("Empty Bin"), "text": ""}, None, page))
