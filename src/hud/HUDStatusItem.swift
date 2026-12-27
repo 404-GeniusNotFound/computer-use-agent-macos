@@ -112,7 +112,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
 
         // 1. Closing first: it is what someone looks for when the panel is in the way
         let open = panelIsOpen?() ?? true
-        for (title, act) in [open ? ("Close Panel", #selector(menuHidePanel)) : ("Open Panel", #selector(menuShowPanel)), ("Quit Mac Agent", #selector(menuQuit))] {
+        for (title, act) in [open ? ("Close Panel", #selector(menuHidePanel)) : ("Open Panel", #selector(menuShowPanel)), ("Open Conversation Window", #selector(menuWindow)), ("Quit Mac Agent", #selector(menuQuit))] {
             let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
             item.target = self
             menu.addItem(item)
@@ -140,6 +140,11 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         if WorkMode.behind {
             let item = NSMenuItem(title: "Show What It's Doing", action: #selector(menuShowWork), keyEquivalent: "")
             item.target = self
+            menu.addItem(item)
+        }
+        for (title, act) in [("My Notes", #selector(MainWindow.showNotes)), ("Use Another Notes Folder…", #selector(MainWindow.chooseNotes)), ("Connect Chrome for Good…", #selector(MainWindow.connectChrome))] {
+            let item = NSMenuItem(title: title, action: act, keyEquivalent: "")
+            item.target = MainWindow.shared
             menu.addItem(item)
         }
         menu.addItem(secondLookItem())
@@ -213,6 +218,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
     }
 
     @objc private func menuShowPanel() { onShowPanel?() }
+    @objc private func menuWindow() { MainWindow.shared.open() }
     @objc private func menuPlan() { onPlan?() }
     @objc private func menuSwitchAccount() { onSwitchAccount?() }
     @objc private func menuHidePanel() { onHidePanel?() }
@@ -224,7 +230,7 @@ final class HUDStatusItem: NSObject, NSMenuDelegate {
         }
     }
 
-    @objc private func menuOpenSettings() {
+    @objc func menuOpenSettings() {
         if let button = statusItem?.button {
             SettingsPopover.shared.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         } else if let panelView = panel?.contentView {

@@ -24,6 +24,7 @@ import select
 import struct
 import base64
 import hashlib
+import importlib
 import threading
 import argparse
 import subprocess
@@ -1155,6 +1156,15 @@ class ChromeBridgeDaemon:
                     agent.new_conversation()
                 self._send_http_response(sock, 200, "OK", {"ok": ok})
                 return
+            # The app's window: the conversation so far, and what is connected
+            if method == "GET" and path == "/api/home":
+                self._send_http_response(sock, 200, "OK", self.home())
+                return
+            if method == "POST" and path in ("/api/open-notes", "/api/notes-folder"):
+                about_you = self.agent_module("about_you")
+                ok = path == "/api/open-notes" or about_you.choose((parse_qs(full_path.partition("?")[2]).get("path") or [""])[0])
+                self._send_http_response(sock, 200, "OK", {"ok": bool(ok), "folder": str(about_you.begin() if ok else about_you.folder())})
+                return
             # Second look reads the apps that the person ticked in the menu, and is off without any
             if method == "POST" and path == "/api/second-look":
                 asked = parse_qs(full_path.partition("?")[2])
@@ -1969,6 +1979,18 @@ class ChromeBridgeDaemon:
         if needs_gemini and not self.voice_agent.brain.available():
             return None
         return self.voice_agent
+
+    @staticmethod
+    def agent_module(name):
+        folder = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "agent"))
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+        return importlib.import_module(name)
+
+    def home(self) -> Dict[str, Any]:
+        chat, about_you, chrome_host = (self.agent_module(name) for name in ("chat", "about_you", "chrome_host"))
+        turns = [{"asked": turn["asked"], "came": turn["came"], "notes": turn["notes"]} for turn in chat.load()]
+        return {"turns": turns, "chrome": "extension" if chrome_host.SOCKET.exists() else "none", "notes": str(about_you.folder())}
 
     def get_hud_status(self) -> Dict[str, Any]:
         """Reports daemon, Chrome bridge, and active window state for HUD."""

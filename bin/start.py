@@ -1,6 +1,7 @@
 """The steps behind ./bin/start: check, explain what to fix, try one task, and start the voice panel."""
 import json
 import os
+import plistlib
 import shutil
 import signal
 import socket
@@ -14,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src/agent"), str(ROOT / "src")]
 import agent_v2  # noqa: E402
+import chrome_host  # noqa: E402
 from daemon.client import AXDaemonClient  # noqa: E402
 
 APP = ROOT / "bin/Mac Agent.app"
@@ -204,6 +206,10 @@ def serve():
     if not agent_v2.Antigravity(None).available():
         tell(trouble="Google's Antigravity CLI is missing. Install it, then sign in once with the account that has your AI plan.", link="https://antigravity.google/")
         return 1
+    try:
+        chrome_host.register()  # so that the extension in the person's Chrome finds this program
+    except OSError as error:
+        print(f"[chrome] not registered: {error}", file=sys.stderr, flush=True)
     port, panel_port = free_ports()
     tell(bridge=port, panel=panel_port)
     bridge = subprocess.Popen([sys.executable, str(ROOT / "plugin/server/bridge_daemon.py"), "--port", str(port)], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=sys.stderr,
@@ -229,16 +235,28 @@ def serve():
     return 0
 
 
+def same_app(one, other):
+    try:
+        return len({plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] for app in (one, other)}) == 1
+    except (OSError, KeyError, ValueError):
+        return False
+
+
 def install():
     """Build the app, put it where Spotlight and the Dock find it, and open it."""
     if line(says("xcode-select", "-p")[0] == 0, "Apple's command line tools", "Run: xcode-select --install") and build():
-        place = Path.home() / "Applications" / APP.name
+        before = Path.home() / "Applications" / APP.name
+        place = Path("/Applications") / APP.name if os.access("/Applications", os.W_OK) else before
         place.parent.mkdir(exist_ok=True)
-        subprocess.run(["pkill", "-f", f"{place}/Contents/MacOS/MacAgent"], check=False)  # the copy from before this update
+        for one in {place, before}:
+            subprocess.run(["pkill", "-f", f"{one}/Contents/MacOS/MacAgent"], check=False)  # the copy from before this update
         deadline = time.time() + 10
         while running() and time.time() < deadline:  # its agent ends with it
             time.sleep(0.2)
         subprocess.run(["ditto", str(APP), str(place)], check=True)
+        if place != before and before.exists() and same_app(before, place):
+            shutil.rmtree(before)  # only the one that an earlier install put there
+        shutil.rmtree(APP)  # or Spotlight would list the app twice
         subprocess.run(["open", str(place)], check=False)
         print(f"\nMac Agent is in {place.parent}. From now on, open it from there or with Spotlight. You can drag it to the Dock.")
         return 0

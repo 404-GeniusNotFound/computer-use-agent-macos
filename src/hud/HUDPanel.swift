@@ -2007,8 +2007,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         PhononVoice.shared.start()
         if HUDConfigManager.shared.config.speechEngine == OpenEars.engineName { OpenEars.shared.start() }
-        // Run as accessory (no dock icon, never steals main focus)
-        NSApp.setActivationPolicy(.accessory)
+        // Opened as an app, it is one: in the Dock and in Command+Tab. Started from a Terminal it has no icon there
+        NSApp.setActivationPolicy(AgentProcess.needed ? .regular : .accessory)
+        NSApp.mainMenu = MainWindow.menus()
 
         panel = HUDPanel()
         // The command panel draws what this one knows
@@ -2076,11 +2077,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setupConversationalMode()
         startStdinListener()
         commandPanel.orderFrontRegardless()
+        if AgentProcess.needed { MainWindow.shared.open() }
     }
 
     /// Clicking the app again, in the Dock or in Finder, brings the panel back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        commandPanel.open()
+        if AgentProcess.needed { MainWindow.shared.open() }
+        commandPanel.orderFrontRegardless()
         return false
     }
 
@@ -2096,6 +2099,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         commandPanel.onStop = { GlobalHotkeyManager.shared.onEscapePressed?() }
         commandPanel.onMenu = { button in HUDStatusItem.shared.showMenu(under: button) }
         commandPanel.onClose = { [weak self] in self?.closePanel() }
+        MainWindow.shared.onSubmit = { [weak self] text in self?.submitTyped(text) }
+        MainWindow.shared.onMicrophone = { [weak self] in self?.speakOrSend() }
+        MainWindow.shared.onStop = { GlobalHotkeyManager.shared.onEscapePressed?() }
+        MainWindow.shared.onMenu = { button in HUDStatusItem.shared.showMenu(under: button) }
+        MainWindow.shared.now = { [weak self] in (self?.commandPanel.message.stringValue ?? "", self?.commandPanel.stopButton.isHidden == false) }
     }
 
     /// Off the screen, and quiet: it stops its task, its voice and the microphone, so that nothing comes back by itself.
@@ -3084,7 +3092,8 @@ struct AntigravityHUDMain {
 
         if let at = args.firstIndex(of: "--pictures"), at + 1 < args.count {
             _ = NSApplication.shared
-            return CommandPanel.savePictures(to: URL(fileURLWithPath: args[at + 1]))
+            CommandPanel.savePictures(to: URL(fileURLWithPath: args[at + 1]))
+            return MainWindow.savePicture(to: URL(fileURLWithPath: args[at + 1]).appendingPathComponent("window.png"))
         }
         if let at = args.firstIndex(of: "--icon"), at + 1 < args.count {
             _ = NSApplication.shared
