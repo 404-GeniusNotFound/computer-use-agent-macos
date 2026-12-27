@@ -21,7 +21,7 @@ START_NEW = re.compile(r"(?:please )?(?:start|begin|open|make) (?:a |the )?(?:ne
 def load():
     try:
         turns = json.loads(FILE.read_text())["turns"]
-        return [{"when": float(t["when"]), "asked": str(t["asked"]), "came": str(t["came"]), "where": str(t.get("where", ""))} for t in turns][-MOST:]
+        return [{"when": float(t["when"]), "asked": str(t["asked"]), "came": str(t["came"]), "where": str(t.get("where", "")), "notes": [str(n) for n in t.get("notes", [])]} for t in turns][-MOST:]
     except (OSError, ValueError, KeyError, TypeError):
         return []
 
@@ -36,8 +36,8 @@ def store(turns):
         pass  # the conversation goes on without it
 
 
-def turn(asked, came, where=""):
-    return {"when": time.time(), "asked": private.mask(asked)[:800], "came": private.mask(came)[:800], "where": private.mask(where)[:200]}
+def turn(asked, came, where="", notes=()):
+    return {"when": time.time(), "asked": private.mask(asked)[:800], "came": private.mask(came)[:800], "where": private.mask(where)[:200], "notes": list(notes)[:12]}
 
 
 def in_words(turns):

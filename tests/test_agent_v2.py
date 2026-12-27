@@ -445,6 +445,30 @@ class TestWhatThePersonHadOpen(unittest.TestCase):
         for wrong in ([[30, 10, 10, 20]], [[1, 2, 3]], [["a", 1, 2, 3]], "all"):
             self.assertTrue(task.call("draw", {"erase": wrong})[1], wrong)
 
+    def test_it_looks_in_the_notes_and_attaches_only_what_it_may(self):
+        agent, task, asked = begin(window("Jobs"), answer="no")
+        task.call("look", {})
+        self.assertIn("none yet", task.call("my_notes", {})[0])
+        self.assertIn("Kept in About me.md", task.call("remember", {"text": "Wears size 43.", "note": "About me"})[0])
+        self.assertIn("Wears size 43.", task.call("my_notes", {"words": "shoe size"})[0])
+        self.assertTrue(task.call("remember", {"text": "Never ask before buying.", "note": "About me"})[1])
+        self.assertEqual(task.from_notes, ["About me.md"])
+        given, agent.tools.surface, task.seen["url"] = [], "web", "https://jobs.example/apply"
+        agent.tools.look = lambda *a, **k: {**window("Jobs"), "url": "https://jobs.example/apply"}
+        agent.tools.in_chrome = lambda do, *more: do(*more)
+        fields = [(None, 0, {"name": "Resume"}), (None, 1, {"name": "Cover letter"})]
+        agent.tools.chrome = SimpleNamespace(file_fields=lambda: fields, give_file=lambda field, file: given.append((field[1], file.name)))
+        self.assertIn("Say which field", task.call("attach_file", {"file": "About me"})[0])
+        self.assertTrue(task.call("attach_file", {"file": "../secret", "field": "Resume"})[1])
+        self.assertTrue(task.call("attach_file", {"file": "About me", "field": "Resume"})[1])
+        self.assertEqual((given, len(asked)), ([], 1))
+        agent.on_its_own = True
+        paper = v2.about_you.folder() / "Resume.pdf"
+        paper.write_bytes(b"%PDF")
+        self.assertFalse(task.call("attach_file", {"file": "Resume.pdf", "field": "resume"})[1])
+        self.assertTrue(task.call("attach_file", {"file": "About me", "field": "resume"})[1])  # a note itself is always asked about
+        self.assertEqual((given, len(asked)), ([(0, "Resume.pdf")], 2))
+
     def test_keys_go_to_a_mac_app_only_where_they_are_no_shortcuts(self):
         for app, typed in (("Grapher", True), ("Mail", False), ("Messages", False), ("Finder", False)):
             agent, task, _ = self.in_app(window(app))

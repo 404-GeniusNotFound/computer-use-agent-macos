@@ -58,6 +58,7 @@ def main():
                 raise AssertionError(f"{method} was allowed")
             except web.ChromeError:
                 pass
+        own_chrome.a_file(tools, address)
         own_chrome.behind_another_tab(tools, address)
         tools.close()  # Mac Agent is started again, and nobody is asked
         time.sleep(0.5)

@@ -8,6 +8,7 @@ import ctypes
 import itertools
 import json
 import math
+import mimetypes
 import socket
 import struct
 import subprocess
@@ -433,6 +434,30 @@ TAKES_TEXT = """(() => { let e = document.activeElement; while (e?.shadowRoot?.a
     return !!e && (e.isContentEditable || e.matches('textarea, input:not([type=button], [type=submit], [type=reset], [type=image], [type=file], [type=checkbox], [type=radio])')); })()"""
 
 
+# The fields of a page that take a file. They are often hidden behind a button of the site's own.
+TAKES_FILES = r"""(() => {
+  const found = [], tidy = text => (text || '').replace(/\s+/g, ' ').trim();
+  const walk = root => { for (const el of root.querySelectorAll('*')) { if (el.matches('input[type=file]') && !el.disabled) found.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
+  walk(document);
+  globalThis.__files = found;
+  return found.map(el => {
+    let name = [el.ariaLabel, ...[...(el.labels || [])].map(l => l.innerText), el.title].map(tidy).find(Boolean) || '', at = el;
+    while (!name && (at = at.parentElement) && at !== document.body) name = tidy(at.innerText).slice(0, 80);
+    return {name: tidy(name || el.name || el.id).slice(0, 80), accept: el.accept, has: [...el.files].map(f => f.name).join(', ')};
+  });
+})()"""
+GIVE_FILE = r"""((index, name, kind) => {
+  const el = globalThis.__files?.[index], parts = globalThis.__parts || [];
+  globalThis.__parts = [];
+  if (!el || !el.isConnected) return '';
+  const given = new DataTransfer();
+  given.items.add(new File([Uint8Array.from(atob(parts.join('')), c => c.charCodeAt(0))], name, {type: kind}));
+  el.files = given.files;
+  for (const event of ['input', 'change']) el.dispatchEvent(new Event(event, {bubbles: true, composed: true}));
+  return name;
+})(INDEX, NAME, KIND)"""
+
+
 class Page:
     """A tab, or a frame from another site inside one."""
 
@@ -726,6 +751,29 @@ class Chrome:
         for kind, buttons in (("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)):
             self.send("Input.dispatchMouseEvent", page.session, stop_at_dialog=True, type=kind, x=x, y=y, button="none" if kind == "mouseMoved" else "left",
                       buttons=buttons, clickCount=0 if kind == "mouseMoved" else 1)
+
+    def file_fields(self):
+        """Where the page, or a frame in it, takes a file: [(page, number, what it says)]."""
+        fields = []
+        for page in list(self.pages.values()):
+            top = page
+            while top.parent:
+                top = top.parent
+            if top is self.page:
+                fields += [(page, n, one) for n, one in enumerate(self.run(TAKES_FILES, page))]
+        return fields
+
+    def give_file(self, field, file):
+        """Put a file into such a field, as if it had been dropped there. It goes in pieces, because one message to an extension can't be long."""
+        page, number, _ = field
+        text = base64.b64encode(file.read_bytes()).decode()
+        self.run("globalThis.__parts = [], 0", page)
+        for start in range(0, len(text), 400_000):
+            self.run(f"globalThis.__parts.push('{text[start:start + 400_000]}')", page)
+        page.typed = True
+        given = GIVE_FILE.replace("INDEX", str(number)).replace("NAME", json.dumps(file.name)).replace("KIND", json.dumps(mimetypes.guess_type(file.name)[0] or "application/octet-stream"))
+        if not self.run(given, page):
+            raise ChromeError("The field for the file has gone.")
 
     def type(self, mark, text):
         page = self.pages.get(mark["page"])

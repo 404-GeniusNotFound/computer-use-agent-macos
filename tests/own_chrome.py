@@ -49,6 +49,9 @@ def stop_while_it_waits():
 
 PAGES = {
     "/": b"<title>Links</title><a href=/paint target=_blank rel=noopener>Paint</a>",
+    "/apply": b"""<title>Apply</title><label>Resume (PDF)<input type=file style='display:none'></label><div><button>Your photo</button><input type=file hidden></div><p></p><script>
+      document.querySelector('input').onchange = async e => { const f = e.target.files[0], b = new Uint8Array(await f.arrayBuffer());
+        document.querySelector('p').textContent = [f.name, f.size, f.type, b[255]].join(' '); };</script>""",
     "/paint": b"""<title>Paint</title><body style='margin:0'><button style='position:absolute;left:300px;top:100px'>Undo</button>
       <div title='Eraser' class='tool selected' style='position:absolute;left:620px;top:10px;width:24px;height:24px'></div>
       <div data-color='#d22' style='position:absolute;left:620px;top:50px;width:16px;height:16px;background:#d22'></div><div class='pen'></div><i style='position:absolute;width:12px;height:12px;background:#000;pointer-events:none;display:none'></i><canvas width=600 height=400></canvas><script>
@@ -116,6 +119,21 @@ def behind_another_tab(tools, address):
         assert "Undo" in str(error), error
 
 
+def a_file(tools, address):
+    """A file goes into a field that is hidden behind the site's own button, also a big one."""
+    tools.open_url(address + "/apply")
+    time.sleep(0.5)
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder, "Resume for Example.pdf")
+        file.write_bytes(bytes(range(256)) * 4000)
+        fields = tools.own_tab.file_fields()
+        assert [one["name"] for _, _, one in fields] == ["Resume (PDF)", "Your photo"], fields
+        tools.own_tab.give_file(fields[0], file)
+    time.sleep(0.5)
+    assert "Resume for Example.pdf 1024000 application/pdf 255" in tools.look()["text"], tools.look()["text"]
+    tools.own_tab.page.typed = False
+
+
 def main():
     faulthandler.dump_traceback_later(100, exit=True)  # says where it hangs
     stop_while_it_waits()
@@ -158,7 +176,9 @@ def main():
             tools.own_tab.send("Page.getFrameTree", tools.own_tab.current)
             time.sleep(0.5)
             assert tools.own_tab.current != old and f"Fresh {round_}" in tools.look()["text"]
-        behind_another_tab(tools, "http://127.0.0.1:%d" % site().server_port)
+        address = "http://127.0.0.1:%d" % site().server_port
+        a_file(tools, address)
+        behind_another_tab(tools, address)
         account = {"role": "a", "label": "Google Account: Asha Rao (asha.rao@example.com)", "value": ""}
         tools.own_tab.look = lambda: {"url": "https://mail.example/", "marks": [account], "text": "Hello Asha Rao, sent to asha.rao@example.com", "title": "Inbox"}
         seen = json.dumps(tools.look_at_page())
