@@ -49,7 +49,7 @@ def stop_while_it_waits():
 
 PAGES = {
     "/": b"<title>Links</title><a href=/paint target=_blank rel=noopener>Paint</a>",
-    "/apply": b"""<title>Apply</title><label>Resume (PDF)<input type=file style='display:none'></label><div><button>Your photo</button><input type=file hidden></div><p></p><script>
+    "/apply": b"""<title>Apply</title><label>Resume (PDF)<input type=file style='display:none'></label><div><button onclick="this.nextElementSibling.click()">Your photo</button><input type=file hidden></div><p></p><script>
       document.querySelector('input').onchange = async e => { const f = e.target.files[0], b = new Uint8Array(await f.arrayBuffer());
         document.querySelector('p').textContent = [f.name, f.size, f.type, b[255]].join(' '); };</script>""",
     "/paint": b"""<title>Paint</title><body style='margin:0'><button style='position:absolute;left:300px;top:100px'>Undo</button>
@@ -126,6 +126,10 @@ def a_file(tools, address):
     with tempfile.TemporaryDirectory() as folder:
         file = Path(folder, "Resume for Example.pdf")
         file.write_bytes(bytes(range(256)) * 4000)
+        tools.press(next(mark for mark in tools.look()["marks"] if "photo" in mark["label"]))
+        time.sleep(0.3)
+        assert tools.own_tab.file_wanted() and not tools.own_tab.file_wanted()
+        tools.own_tab.let_choose_files()
         fields = tools.own_tab.file_fields()
         assert [one["name"] for _, _, one in fields] == ["Resume (PDF)", "Your photo"], fields
         tools.own_tab.give_file(fields[0], file)

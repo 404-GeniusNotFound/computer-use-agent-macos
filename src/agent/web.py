@@ -466,6 +466,7 @@ class Page:
         self.title, self.opener = target.get("title", ""), target.get("openerId")
         self.context, self.loading, self.dialog = None, False, None
         self.typed = False  # something was written in it, so it may ask before it is left
+        self.guarded = self.wants_file = False  # no window of macOS to choose a file comes up while it works, and whether a button wanted one
         self.strokes = "", {}  # the address, and what it drew there by number
 
 
@@ -561,6 +562,8 @@ class Chrome:
             page.dialog = given
         elif page and event == "Page.javascriptDialogClosed":
             page.dialog = None
+        elif page and event == "Page.fileChooserOpened":
+            page.wants_file = True
         elif page and event == "Page.windowOpen":
             self.opened = time.time()
         elif page and event == "Page.frameNavigated" and not given["frame"].get("parentId"):
@@ -748,9 +751,29 @@ class Chrome:
             self.current = mark["page"]
             return
         page, x, y = self.aim(mark)
+        if not page.guarded:
+            page.guarded = True
+            self.send("Page.setInterceptFileChooserDialog", page.session, enabled=True)
         for kind, buttons in (("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)):
             self.send("Input.dispatchMouseEvent", page.session, stop_at_dialog=True, type=kind, x=x, y=y, button="none" if kind == "mouseMoved" else "left",
                       buttons=buttons, clickCount=0 if kind == "mouseMoved" else 1)
+
+    def file_wanted(self):
+        """Whether a press just now wanted to open the window for choosing a file."""
+        wanted = [page for page in list(self.pages.values()) if page.wants_file]
+        for page in wanted:
+            page.wants_file = False
+        return bool(wanted)
+
+    def let_choose_files(self):
+        """After a task the person can choose files in these pages again."""
+        for page in list(self.pages.values()):
+            if page.guarded:
+                page.guarded = False
+                try:
+                    self.send("Page.setInterceptFileChooserDialog", page.session, enabled=False)
+                except ChromeError:
+                    pass
 
     def file_fields(self):
         """Where the page, or a frame in it, takes a file: [(page, number, what it says)]."""

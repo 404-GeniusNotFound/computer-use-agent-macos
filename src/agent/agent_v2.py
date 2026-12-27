@@ -922,11 +922,11 @@ class Task:
                 answer = self.run(name, arguments)
                 if isinstance(arguments.get("then_finish"), dict) and not self.result:
                     answer = self.finish_at_once(arguments["then_finish"], answer)
-                answer = self.own_words(answer)
+                answer = self.own_words(self.file_wanted() + answer)
                 return self.agent.heard() + answer, False  # after the step, so that nothing said is lost if it is refused
             except Refused as refused:
                 self.agent.log(f"[agent] refused: {refused}")
-                return self.agent.heard() + self.own_words(str(refused)), True
+                return self.agent.heard() + self.own_words(self.file_wanted() + str(refused)), True
             except Stopped:
                 self.end(False, "Okay, I stopped.")
                 return "The person stopped the task. Do nothing more.", True
@@ -939,6 +939,10 @@ class Task:
             finally:
                 self.answered = time.time()
                 self.busy_seconds += self.answered - began - (self.agent.asking_seconds - asked)
+
+    def file_wanted(self):
+        wanted = getattr(getattr(self.agent.tools, "chrome", None), "file_wanted", bool)()
+        return "That button asks for a file. Use attach_file for it.\n" if wanted else ""
 
     @staticmethod
     def own_words(text):
@@ -2517,6 +2521,8 @@ class AgentV2(v1.VoiceAgent):
             return task.result
         finally:
             task.closed = True
+            if chrome := getattr(self.tools, "chrome", None):
+                getattr(chrome, "let_choose_files", bool)()
             if self.waiting:
                 self.answers.put("stop")  # nobody needs the answer any more
             self.acted = task.acted
