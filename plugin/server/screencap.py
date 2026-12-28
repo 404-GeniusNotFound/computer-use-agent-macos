@@ -1550,7 +1550,7 @@ class MetalSensoryGate(SensoryGate):
         status = "PASSED" if passed else "FAILED"
         msg = (
             f"Canvas visual delta {delta_pct:.2f}% (threshold: {self.threshold:.2f}%) - {status} "
-            f"in {bounding_rect or "fullscreen"} [latency={latency_ms:.2f}ms]"
+            f"in {bounding_rect or 'fullscreen'} [latency={latency_ms:.2f}ms]"
         )
 
         return SensoryAssertionResult(

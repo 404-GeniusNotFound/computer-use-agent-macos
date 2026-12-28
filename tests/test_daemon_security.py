@@ -4,7 +4,7 @@
 Antigravity-OS Native Core Subsystem
 
 Validates:
-  1. Runtime directory ~/.antigravity/run/ created with strict mode 0700 permissions.
+  1. Runtime directory ~/.antigravity/run-v2/ created with strict mode 0700 permissions.
   2. Ephemeral 256-bit token written with strict mode 0600 permissions.
   3. Constant-time token verification (hmac.compare_digest).
   4. Raw AF_UNIX socket rejects unauthenticated commands with HTTP 401.

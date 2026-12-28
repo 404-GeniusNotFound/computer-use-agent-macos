@@ -13,6 +13,8 @@ import AVFoundation
 // MARK: - Control Center Frosted Capsule Card View
 
 final class ControlCenterCardView: NSView {
+    override var isFlipped: Bool { true }  // the places below count from the top
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setupCard()
@@ -153,6 +155,9 @@ final class SettingsViewController: NSViewController {
     var modeSegmentedControl: NSSegmentedControl!
     var modeDescriptionLabel: NSTextField!
 
+    var permissionCard: ControlCenterCardView!
+    var permissionControl: NSSegmentedControl!
+
     // Section 5: Hotkey Card
     var hotkeyCard: ControlCenterCardView!
     var hotkeyPopUp: NSPopUpButton!
@@ -242,7 +247,7 @@ final class SettingsViewController: NSViewController {
         engineTitle.frame = NSRect(x: 54, y: 20, width: 276, height: 18)
         speechEngineCard.addSubview(engineTitle)
 
-        speechEngineSegmentedControl = NSSegmentedControl(labels: ["Apple On-Device", "Gemini Intelligence"], trackingMode: .selectOne, target: self, action: #selector(speechEngineChanged(_:)))
+        speechEngineSegmentedControl = NSSegmentedControl(labels: ["Apple On-Device", "Gemini Intelligence", "Open"], trackingMode: .selectOne, target: self, action: #selector(speechEngineChanged(_:)))
         speechEngineSegmentedControl.frame = NSRect(x: 14, y: 55, width: 316, height: 26)
         speechEngineSegmentedControl.segmentStyle = .texturedRounded
         let symConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
@@ -252,7 +257,10 @@ final class SettingsViewController: NSViewController {
         if let geminiImg = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Gemini")?.withSymbolConfiguration(symConfig) {
             speechEngineSegmentedControl.setImage(geminiImg, forSegment: 1)
         }
-        speechEngineSegmentedControl.setAccessibilityLabel("Speech Engine Selector: Apple On-Device vs Gemini Intelligence")
+        for (segment, width) in [118.0, 136.0, 60.0].enumerated() {
+            speechEngineSegmentedControl.setWidth(width, forSegment: segment)
+        }
+        speechEngineSegmentedControl.setAccessibilityLabel("Speech Engine Selector: Apple On-Device, Gemini Intelligence or an open model on this Mac")
         speechEngineCard.addSubview(speechEngineSegmentedControl)
 
         speechEngineDescriptionLabel = makeLabel(text: "", font: .systemFont(ofSize: 10, weight: .regular), color: .clear)
@@ -310,8 +318,8 @@ final class SettingsViewController: NSViewController {
         let vadIcon = CircularIconWellView(symbolName: "timer", frame: NSRect(x: 14, y: 13, width: 32, height: 32))
         vadCard.addSubview(vadIcon)
 
-        vadHeaderLabel = makeLabel(text: "Silence Threshold", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
-        vadHeaderLabel.frame = NSRect(x: 54, y: 20, width: 170, height: 18)
+        vadHeaderLabel = makeLabel(text: "Wait Before Sending", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
+        vadHeaderLabel.frame = NSRect(x: 54, y: 20, width: 136, height: 18)
         vadCard.addSubview(vadHeaderLabel)
 
         vadValueBadge = makeLabel(text: "2.0s Natural (Default)", font: .systemFont(ofSize: 11, weight: .semibold), color: .white)
@@ -322,7 +330,7 @@ final class SettingsViewController: NSViewController {
         vadValueBadge.layer?.cornerCurve = .continuous
         vadValueBadge.layer?.borderWidth = 0.5
         vadValueBadge.layer?.borderColor = NSColor(white: 1.0, alpha: 0.15).cgColor
-        vadValueBadge.frame = NSRect(x: 184, y: 18, width: 146, height: 22)
+        vadValueBadge.frame = NSRect(x: 192, y: 18, width: 138, height: 22)
         vadCard.addSubview(vadValueBadge)
 
         vadSlider = NSSlider(value: 2.0, minValue: 0.8, maxValue: 4.0, target: self, action: #selector(vadSliderChanged(_:)))
@@ -382,16 +390,38 @@ final class SettingsViewController: NSViewController {
         modeCard.addSubview(modeDescriptionLabel)
         documentView.addSubview(modeCard)
 
+        // --- WHEN IT ASKS ---
+        permissionCard = ControlCenterCardView(frame: NSRect(x: cardX, y: 398, width: cardWidth, height: 126))
+        permissionCard.addSubview(CircularIconWellView(symbolName: "hand.raised.fill", frame: NSRect(x: 14, y: 13, width: 32, height: 32)))
+        let permissionTitle = makeLabel(text: "Before a Risky Step", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
+        permissionTitle.frame = NSRect(x: 54, y: 20, width: 276, height: 18)
+        permissionCard.addSubview(permissionTitle)
+        permissionControl = NSSegmentedControl(labels: ["Ask Me First", "Work on Its Own"], trackingMode: .selectOne, target: self, action: #selector(permissionChanged(_:)))
+        permissionControl.frame = NSRect(x: 14, y: 55, width: 316, height: 26)
+        permissionControl.segmentStyle = .texturedRounded
+        permissionControl.setAccessibilityLabel("Before a risky step")
+        permissionCard.addSubview(permissionControl)
+        let permissionNote = NSTextField(wrappingLabelWithString: "On its own, it still asks before it pays, deletes, or sends something you didn't ask for.")
+        permissionNote.font = .systemFont(ofSize: 10)
+        permissionNote.textColor = NSColor(white: 1.0, alpha: 0.60)
+        permissionNote.frame = NSRect(x: 14, y: 87, width: 316, height: 30)
+        permissionCard.addSubview(permissionNote)
+        documentView.addSubview(permissionCard)
+
         // --- SECTION 5: TRIGGER HOTKEY CARD ---
         hotkeyCard = ControlCenterCardView(frame: NSRect(x: cardX, y: 508, width: cardWidth, height: 94))
         let hotkeyIcon = CircularIconWellView(symbolName: "keyboard", frame: NSRect(x: 14, y: 13, width: 32, height: 32))
         hotkeyCard.addSubview(hotkeyIcon)
 
-        let hotkeyTitle = makeLabel(text: "Hotkey", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
+        let hotkeyTitle = makeLabel(text: "Shortcut for Speaking", font: .systemFont(ofSize: 13, weight: .semibold), color: .white)
         hotkeyTitle.frame = NSRect(x: 54, y: 20, width: 276, height: 18)
         hotkeyCard.addSubview(hotkeyTitle)
 
         hotkeyPopUp = NSPopUpButton(frame: NSRect(x: 14, y: 55, width: 316, height: 26), pullsDown: false)
+        hotkeyPopUp.addItem(withTitle: "⌃⌥ Space (Control + Option + Space)")
+        hotkeyPopUp.lastItem?.representedObject = "control_option_space"
+        hotkeyPopUp.addItem(withTitle: "None")
+        hotkeyPopUp.lastItem?.representedObject = "none"
         hotkeyPopUp.addItem(withTitle: "⌘ Space (Command + Space)")
         hotkeyPopUp.lastItem?.representedObject = "command_space"
         hotkeyPopUp.addItem(withTitle: "⌃ Space (Control + Space)")
@@ -404,6 +434,11 @@ final class SettingsViewController: NSViewController {
         hotkeyPopUp.action = #selector(hotkeyChanged(_:))
         hotkeyPopUp.setAccessibilityLabel("Trigger Hotkey Selector")
         hotkeyCard.addSubview(hotkeyPopUp)
+        let hotkeyNote = NSTextField(wrappingLabelWithString: "Hold the keys while you speak, and let go to send. Or tap them once, and it sends after your pause. In the empty bar, holding the space bar works too.")
+        hotkeyNote.font = .systemFont(ofSize: 10)
+        hotkeyNote.textColor = NSColor(white: 1.0, alpha: 0.60)
+        hotkeyNote.frame = NSRect(x: 14, y: 87, width: 316, height: 42)
+        hotkeyCard.addSubview(hotkeyNote)
         documentView.addSubview(hotkeyCard)
 
         // --- SECTION 6: ACOUSTIC FEEDBACK (CHIME) CARD ---
@@ -492,7 +527,7 @@ final class SettingsViewController: NSViewController {
         documentView.addSubview(keychainCard)
 
         // --- FOOTER ---
-        footerLabel = makeLabel(text: "~/.antigravity/config.json · In-Memory Dynamic Broadcast", font: .monospacedSystemFont(ofSize: 9, weight: .regular), color: NSColor(white: 1.0, alpha: 0.40))
+        footerLabel = makeLabel(text: "\((HUDConfigManager.shared.configURL.path as NSString).abbreviatingWithTildeInPath) · In-Memory Dynamic Broadcast", font: .monospacedSystemFont(ofSize: 9, weight: .regular), color: NSColor(white: 1.0, alpha: 0.40))
         footerLabel.alignment = .center
         footerLabel.frame = NSRect(x: cardX, y: 800, width: cardWidth, height: 16)
         documentView.addSubview(footerLabel)
@@ -549,7 +584,7 @@ final class SettingsViewController: NSViewController {
 
         // 1. Speech Engine
         let engine = config.speechEngine
-        speechEngineSegmentedControl.selectedSegment = (engine == "gemini_live") ? 1 : 0
+        speechEngineSegmentedControl.selectedSegment = (engine == "gemini_live") ? 1 : (engine == OpenEars.engineName ? 2 : 0)
 
         // 2. Keychain Gemini Key
         if let key = loadGeminiKeyFromKeychain(), !key.isEmpty {
@@ -601,6 +636,7 @@ final class SettingsViewController: NSViewController {
         // 5. Mode
         let isConversational = config.mode == "conversational"
         modeSegmentedControl.selectedSegment = isConversational ? 1 : 0
+        permissionControl.selectedSegment = Autonomy.on ? 1 : 0
 
         // 6. VAD Silence Threshold
         let vad = max(0.8, min(4.0, config.vadSilenceThreshold))
@@ -670,6 +706,9 @@ final class SettingsViewController: NSViewController {
         headerView.frame = NSRect(x: cardX, y: currentY, width: cardWidth, height: 22.0)
         currentY += 22.0 + cardGap
 
+        permissionCard.frame = NSRect(x: cardX, y: currentY, width: cardWidth, height: 126)
+        currentY += 126 + cardGap
+
         // 1. Speech Engine Card
         let engineH: CGFloat = 94.0
         speechEngineCard.frame = NSRect(x: cardX, y: currentY, width: cardWidth, height: engineH)
@@ -691,7 +730,7 @@ final class SettingsViewController: NSViewController {
         currentY += modeH + cardGap
 
         // 5. Hotkey Card
-        let hotkeyH: CGFloat = 94.0
+        let hotkeyH: CGFloat = 138.0
         hotkeyCard.frame = NSRect(x: cardX, y: currentY, width: cardWidth, height: hotkeyH)
         currentY += hotkeyH + cardGap
 
@@ -749,7 +788,7 @@ final class SettingsViewController: NSViewController {
     // MARK: - Action Handlers
 
     @objc private func speechEngineChanged(_ sender: NSSegmentedControl) {
-        let engine = (sender.selectedSegment == 1) ? "gemini_live" : "apple_on_device"
+        let engine = ["apple_on_device", "gemini_live", OpenEars.engineName][max(0, sender.selectedSegment)]
         HUDConfigManager.shared.update {
             $0.speechEngine = engine
         }
@@ -846,6 +885,8 @@ final class SettingsViewController: NSViewController {
             }
         }
     }
+
+    @objc private func permissionChanged(_ sender: NSSegmentedControl) { Autonomy.on = sender.selectedSegment == 1 }
 
     @objc private func modeChanged(_ sender: NSSegmentedControl) {
         let isConversational = sender.selectedSegment == 1

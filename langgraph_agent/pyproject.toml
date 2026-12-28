@@ -21,6 +21,7 @@ dev = ["pytest>=8.3", "pytest-asyncio>=0.24"]
 [project.scripts]
 mac-graph = "mac_graph.cli:main"
 mac-graph-durable = "mac_graph.durable:main"
+mac-graph-v2 = "mac_graph.supervisor:main"
 
 [build-system]
 requires = ["hatchling"]

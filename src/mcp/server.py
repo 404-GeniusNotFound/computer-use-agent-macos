@@ -941,7 +941,7 @@ TOOL_DEFINITIONS = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["press", "click_pid", "find_and_press", "set_value", "list_actions"],
+                    "enum": ["press", "click_pid", "find_and_press", "set_value", "list_actions", "new_document", "menu", "type_keys"],
                     "description": "Native actuation action type"
                 },
                 "mark_id": {
@@ -955,6 +955,10 @@ TOOL_DEFINITIONS = [
                 "query": { "type": "string", "description": "Element query filter" },
                 "x": { "type": "number", "description": "Target X screen coordinate for process click" },
                 "y": { "type": "number", "description": "Target Y screen coordinate for process click" },
+                "path": { "type": "array", "items": { "type": "string" }, "description": "For menu: the titles from the menu bar to the item. Empty to read the menus" },
+                "items": { "type": "array", "items": { "type": "object" }, "description": "For type_keys: one {text} or {key} each, typed where the app's cursor is" },
+                "press": { "type": "boolean", "default": True, "description": "For menu: False only reads" },
+                "stay_behind": { "type": "boolean", "default": False, "description": "Press without bringing the app to the front" },
                 "attribute": { "type": "string", "description": "AX attribute name for set_value" },
                 "value": { "type": "string", "description": "Value to set for set_value" },
                 "fallback_to_pid_click": {
@@ -1505,6 +1509,8 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 limit = max(1, min(300, int(arguments.get("max_elements", 25))))
                 depth = max(1, min(40, int(arguments.get("max_depth", 8))))
                 som_res = client.inspect_som(app_name=app_name, max_depth=depth, max_elements=limit)
+                if som_res.get("silent"):  # asking it again in another way would only take longer
+                    return {"content": [{"type": "text", "text": f"❌ [antigravity_inspect_ui] {som_res.get('error')}"}], "isError": True}
                 if som_res.get("ok"):
                     marks = som_res.get("marks", [])
                     if query:
@@ -1528,7 +1534,7 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                                 )
                             }
                         ],
-                        "structuredContent": {"window_title": som_res.get("window_title") or "", "marks": marks}
+                        "structuredContent": {"window_title": som_res.get("window_title") or "", "program": som_res.get("program") or "", "marks": marks}
                     }
             except Exception:
                 pass
@@ -2098,6 +2104,17 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if not mock and get_daemon_client is not None:
             try:
                 client = get_daemon_client()
+                if action == "new_document":
+                    res = client.send_request({"action": action, "app_name": app_name, "pid": pid})
+                    return {"content": [{"type": "text", "text": f"New document: {res}" if res.get("ok") else f"❌ New document: {res.get('error')}"}],
+                            "isError": not res.get("ok")}
+                if action == "type_keys":
+                    res = client.send_request({"action": action, "app_name": app_name, "items": arguments.get("items")})
+                    return {"content": [{"type": "text", "text": "Typed" if res.get("ok") else f"❌ {res.get('error')}"}], "structuredContent": res, "isError": not res.get("ok")}
+                if action == "menu":
+                    res = client.send_request({"action": action, "app_name": app_name, "path": arguments.get("path"), "press": arguments.get("press", True)})
+                    return {"content": [{"type": "text", "text": "Menu" if res.get("ok") else f"❌ Menu: {res.get('error')}"}],
+                            "structuredContent": res, "isError": not res.get("ok")}
                 res = client.actuate(
                     mark_id=mark_id,
                     action=action,
@@ -2110,8 +2127,15 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                     y=y,
                     fallback_to_pid_click=fallback,
                     attribute=attribute,
-                    value=value
+                    value=value,
+                    stay_behind=arguments.get("stay_behind", False)
                 )
+                if mark_id is not None and not res.get("ok") and action in ("press", "set_value"):
+                    # Without the daemon the mark means nothing, and a search by app alone could press something else.
+                    return {
+                        "content": [{"type": "text", "text": f"❌ [antigravity_native_app_actuate] {action.upper()}: FAILED\n- {res.get('error')}"}],
+                        "isError": True
+                    }
                 if res.get("ok"):
                     mark_str = f"- Mark ID: {res.get('mark_id')}\n" if res.get('mark_id') is not None else ""
                     return {
@@ -2133,6 +2157,12 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             except Exception:
                 pass
 
+        if action == "type_keys":
+            return {"content": [{"type": "text", "text": "❌ The resident daemon did not answer"}], "isError": True}
+        if action == "menu":
+            return {"content": [{"type": "text", "text": "❌ Menu: the resident daemon did not answer"}], "isError": True}
+        if action == "new_document":
+            return {"content": [{"type": "text", "text": "❌ New document: the resident daemon did not answer"}], "isError": True}
         actuator = get_actuator(mock=mock) if get_actuator else (NativeAXActuator(mock=mock) if NativeAXActuator else None)
         if not actuator:
             return {
