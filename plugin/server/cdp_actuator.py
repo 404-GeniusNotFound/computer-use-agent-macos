@@ -354,7 +354,7 @@ class CDPActuator:
             msg = json.loads(raw_msg)
             if msg.get("id") == call_id:
                 if "error" in msg:
-                    raise RuntimeError(f"CDP Error ({method}): {msg["error"]}")
+                    raise RuntimeError(f"CDP Error ({method}): {msg['error']}")
                 return msg.get("result", {})
 
         raise TimeoutError(f"Timed out waiting for CDP {method} response (call_id={call_id})")

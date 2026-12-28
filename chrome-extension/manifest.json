@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Mac Agent",
+  "version": "1.0",
+  "description": "Lets Mac Agent on this Mac work in tabs that it opens itself. It never sees your other tabs.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1J+MlffpO3GxT9dsSgc0+ybYVJCheyBiuwjcDLj1IuVyQUsVeQb2ebri9db7kFSdKN8Czmmbr/cD9R7jPdcqE+pcTvPkzGRpe1J+FOROc3I7wiNaxtjneGxF/mWjPmP5Re2eqrqN6I2FyI3/kISCKuOwZyun3DbCa/8FTgZ+rC8R47bHyiK9gpPGEuU43X3+ilChy25mb3dDujsBufsCBnRfW5X58AqyS/Y1UpaEmSeXtBlmYzq/X8zENTIZAyDWcgOWx5d1Scojc4Y9lUoiWv8rFhbw80XP42cS2hiGKPH9OJKS41CDOoWAVvXxOTZsO985IqJef+UIJbfdxK98SQIDAQAB",
+  "minimum_chrome_version": "125",
+  "permissions": ["debugger", "nativeMessaging", "storage", "alarms"],
+  "background": {"service_worker": "background.js"}
+}
