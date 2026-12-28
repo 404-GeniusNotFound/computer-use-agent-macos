@@ -8,7 +8,7 @@ Tell your Mac what to do in plain words, and it does it: it opens the app, moves
 
 ## Things you can ask
 
-Say these to the small floating voice panel (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/agent_v2.py`](src/agent/agent_v2.py): Antigravity reads the screen and picks the steps, and this project checks each one before running it. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. You can also talk to it while it works ("no, the second one"), and a follow-up remembers the last task. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
+Say these to **Mac Agent**, the app in this project (`src/hud/`), or type them in any AI app that supports MCP. Spoken tasks go to Gemini through [`src/agent/agent_v2.py`](src/agent/agent_v2.py): Antigravity reads the screen and picks the steps, and this project checks each one before running it. Before anything that sends, books, pays or deletes, it asks you out loud and waits for a spoken yes; say "stop" or press Escape at any time. You can also talk to it while it works ("no, the second one"), and a follow-up remembers the last task. The panel talks back with [Phonon](https://github.com/gradium-ai/xn-ptts), a small open voice model that runs on your Mac.
 
 | Say this | What it does |
 |---|---|
@@ -84,7 +84,7 @@ More detail is in [ARCHITECTURE.md](ARCHITECTURE.md) and `docs/`.
 
 ## Try it
 
-You need a Mac with Python 3.10 or later (`./bin/start` brings its own). Grant your terminal or editor **Accessibility** and **Screen Recording** permission in System Settings, because the agent cannot see or control anything without them. From macOS 27.3, the first one is called **System & App Protection Override**, and [the version 2 guide](docs/V2.md#try-it-on-your-mac) says what to choose there.
+You need a Mac with Python 3.10 or later (`./bin/start` brings its own). Grant your terminal or editor **Accessibility** and **Screen Recording** permission in System Settings, because the agent cannot see or control anything without them. From macOS 27.3, the first one is called **System & App Protection Override**, and [the version 2 guide](docs/V2.md#permission-to-use-your-apps) says what to choose there.
 
 Add the server to an MCP client:
 
@@ -101,21 +101,19 @@ Add the server to an MCP client:
 
 Some tests need a live desktop and Chrome and will skip or fail on a machine without them.
 
-### The voice panel
+### Mac Agent, the app
 
-Needs the Swift compiler (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/).
+Needs the Swift compiler (`xcode-select --install`) and the Antigravity CLI (`agy`), signed in with your Google account: that is how Gemini runs without an API key.
 
 ```bash
-bash bin/build_hud.sh
-python3 plugin/server/bridge_daemon.py &   # carries out what you say
-open "bin/Mac Agent.app"
+./bin/start --app
 ```
 
-It also needs the Antigravity CLI (`agy`), signed in with your Google account: that is how Gemini runs without an API key. Press the panel's shortcut (Control + Option + Space, or the one you pick in its settings) and say a task, for example "what is 12 times 7 in Calculator?". Websites open in a Chrome profile of the agent's own (`~/.antigravity/voice-chrome`), so sign in to sites there yourself once.
+This builds **Mac Agent**, puts it in the Applications folder and opens it. After that, open it like any other app. Type a task, or press Control + Option + Space and say it, for example "what is 12 times 7 in Calculator?". Websites open in a new tab of your own Chrome, so your sign-ins are there. [The guide](docs/V2.md#mac-agent-the-app) covers connecting Chrome once, notes about you, working in the background, and the settings.
 
 The panel listens with [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) (about 760 MB, downloaded once). Until it is ready, and if it fails, Apple's recognizer is used. If you used the panel before, choose **Open** under Speech Engine in its settings.
 
-macOS asks for the microphone and speech recognition the first time, and the program running the bridge needs Accessibility access to press buttons in apps. The Phonon 31M voice (about 200 MB) downloads once and then runs on the CPU. Pick Juniper, Russell or an Apple voice in the panel's settings. If Phonon is not available, the panel uses an Apple voice.
+macOS asks for the microphone and speech recognition the first time, and Mac Agent needs Accessibility access to press buttons in apps. The Phonon 31M voice (about 200 MB) downloads once and then runs on the CPU. Pick Juniper, Russell or an Apple voice in the panel's settings. If Phonon is not available, the panel uses an Apple voice.
 
 ## Safety and security
 
