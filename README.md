@@ -79,6 +79,7 @@ More detail is in [ARCHITECTURE.md](ARCHITECTURE.md) and `docs/`.
 | `plugin/` | The packaged version: MCP server, Chrome extension, skills |
 | `examples/` | Small demos: drawing on a canvas, browser tasks, perception benchmarks |
 | `src/agent/` | The voice agent: `agent_v2.py` (current) and `voice_agent.py` (version 1, also holds the shared rules) |
+| [`dictation/`](dictation/README.md) | Open Dictation, a separate menu bar app: hold a key, speak, and the text goes into any app |
 | `langgraph_agent/` | The LangGraph agent, with its own tests and test cases |
 | `tests/` | Test suite, mostly for the pieces that do not need a screen |
 
