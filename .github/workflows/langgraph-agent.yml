@@ -4,11 +4,22 @@ on:
     paths: [langgraph_agent/**, src/mcp/**, .github/workflows/langgraph-agent.yml]
   pull_request:
     paths: [langgraph_agent/**, src/mcp/**, .github/workflows/langgraph-agent.yml]
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Gemini API model ID for a live run
+        type: string
+        required: true
+      candidate:
+        description: Optional second model ID for a paired comparison
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: langgraph_agent
@@ -17,3 +28,22 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --python 3.12 --extra dev
       - run: uv run pytest -q -m "not live"
+      - run: uv pip install playwright==1.66.1
+      - run: .venv/bin/playwright install --with-deps chromium --only-shell
+      - name: Replay golden cases in Chromium
+        run: .venv/bin/python evals/ci.py
+      - name: Evaluate a live model against the same baseline
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EVAL_MODEL: ${{ inputs.model }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -o pipefail
+          status=0
+          .venv/bin/python evals/ci.py --live --output baseline.json || status=1
+          if [ -n "$CANDIDATE" ]; then
+            EVAL_MODEL="$CANDIDATE" .venv/bin/python evals/ci.py --live --output candidate.json || status=1
+            .venv/bin/python -m mac_graph.comparison baseline.json candidate.json | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
